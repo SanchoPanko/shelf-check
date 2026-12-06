@@ -268,3 +268,6 @@ body.busy::before { opacity: 1; animation: progress 1.6s ease-in-out infinite; }
 }
 .stepper input { height: 54px; border: 1px solid var(--line); border-radius: 16px; padding: 0 8px; background: var(--card); font-size: 17px; outline: none; -webkit-appearance: none; appearance: none; }
 .stepper input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+
+.version { margin-top: 18px; font-size: 12px; color: var(--ink-3); }
+.version.warn { color: var(--t50); font-weight: 600; }

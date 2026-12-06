@@ -1,4 +1,5 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
+const APP_VERSION = '1.4'; // see CHANGELOG.md
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
 const TIERS = [10, 20, 40, 50];
@@ -121,6 +122,7 @@ VIEWS.login = ({ msg = '' } = {}) => {
     <div class="login-msg" id="msg">${esc(msg)}</div>
     <div class="signing" id="signing"><div class="spinner"></div><span>Signing in…</span></div>
     ${DEMO ? '<div class="demo-badge">Demo mode · PIN 1234</div>' : ''}
+    <div class="version" id="version">App v${APP_VERSION}</div>
   </div></section>`);
   const dots = document.getElementById('dots'), m = document.getElementById('msg');
   const paint = () => {
@@ -151,7 +153,16 @@ VIEWS.login = ({ msg = '' } = {}) => {
   };
   app.querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => press(b.dataset.k)));
   document.onkeydown = (e) => { if (!S.token) { if (/^\d$/.test(e.key)) press(e.key); if (e.key === 'Enter') press('enter'); if (e.key === 'Backspace') { pin = pin.slice(0, -1); paint(); } } };
-  if (!S.store) api('info').then((r) => { S.store = r.store; const el = document.getElementById('store'); if (el) el.textContent = r.store; }).catch(() => {});
+  const showVersion = () => {
+    const el = document.getElementById('version');
+    if (!el) return;
+    const sv = S.scriptVersion;
+    el.textContent = `App v${APP_VERSION}` + (sv ? ` · Script v${sv}` : '');
+    el.classList.toggle('warn', !!sv && sv !== APP_VERSION && !DEMO);
+    if (el.classList.contains('warn')) el.textContent += ' · versions don’t match, update the other one';
+  };
+  showVersion();
+  api('info').then((r) => { S.store = r.store; S.scriptVersion = r.version || '1.3 or older'; const el = document.getElementById('store'); if (el) el.textContent = r.store; showVersion(); }).catch(() => {});
 };
 
 VIEWS.home = async ({ refresh = false } = {}) => {
