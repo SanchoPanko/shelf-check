@@ -28,7 +28,17 @@ const I = {
   logo: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><path d="m8 12 2.5 2.5L15 9"/></svg>'
 };
 
+// Thin progress bar at the top whenever the app is waiting on the server.
+let pending = 0;
+function busy(on) {
+  pending = Math.max(0, pending + (on ? 1 : -1));
+  document.body.classList.toggle('busy', pending > 0);
+}
 async function api(action, body = {}) {
+  busy(true);
+  try { return await apiCall(action, body); } finally { busy(false); }
+}
+async function apiCall(action, body) {
   const req = { action, token: S.token, ...body };
   if (DEMO) return window.DemoAPI.call(action, req);
   let res;
@@ -108,6 +118,7 @@ VIEWS.login = ({ msg = '' } = {}) => {
       <button class="key ghost" data-k="clear">Clear</button><button class="key" data-k="0">0</button><button class="key ghost" data-k="enter">Enter</button>
     </div>
     <div class="login-msg" id="msg">${esc(msg)}</div>
+    <div class="signing" id="signing"><div class="spinner"></div><span>Signing in…</span></div>
     ${DEMO ? '<div class="demo-badge">Demo mode · PIN 1234</div>' : ''}
   </div></section>`);
   const dots = document.getElementById('dots'), m = document.getElementById('msg');
@@ -115,18 +126,21 @@ VIEWS.login = ({ msg = '' } = {}) => {
     const n = Math.max(4, pin.length);
     dots.innerHTML = Array.from({ length: n }, (_, i) => `<span class="${i < pin.length ? 'on' : ''}"></span>`).join('');
   };
-  let busy = false;
+  let sending = false;
   const submit = async () => {
-    if (busy || pin.length < 4) return;
-    busy = true; m.textContent = '';
+    if (sending || pin.length < 4) return;
+    sending = true; m.textContent = '';
+    const card = app.querySelector('.login-card');
+    card.classList.add('is-signing');
     try {
       const r = await api('login', { pin });
-      S.token = r.token; S.user = r.user; S.home = r.home; S.autoLock = r.autoLock || 5;
+      S.token = r.token; S.user = r.user; S.home = r.home || null; S.autoLock = r.autoLock || 5;
       resetIdle(); stack.length = 0; go('home');
     } catch (e) {
+      card.classList.remove('is-signing');
       dots.classList.remove('shake'); void dots.offsetWidth; dots.classList.add('shake');
       m.textContent = e.message; pin = ''; paint();
-    } finally { busy = false; }
+    } finally { sending = false; }
   };
   const press = (k) => {
     if (k === 'clear') pin = '';
@@ -140,7 +154,16 @@ VIEWS.login = ({ msg = '' } = {}) => {
 };
 
 VIEWS.home = async ({ refresh = false } = {}) => {
-  if (refresh || !S.home) { try { S.home = await api('home'); } catch (e) { return toast(e.message, true); } }
+  if (refresh || !S.home) {
+    if (!S.home) {
+      render(`${topbar(`Hi, ${esc(S.user.name.split(' ')[0])}`, 'Loading your shelf…', { back: false })}
+        <div class="home-grid"><div class="tiles"><div class="skeleton" style="grid-column:span 2;height:220px"></div>
+        <div class="skeleton" style="height:190px"></div><div class="skeleton" style="height:190px"></div></div>
+        <aside><div class="skeleton" style="height:260px"></div></aside></div>`);
+    }
+    try { S.home = await api('home'); } catch (e) { return toast(e.message, true); }
+    if (stack[stack.length - 1]?.view !== 'home') return;
+  }
   const h = S.home, first = S.user.name.split(' ')[0];
   const hour = new Date().getHours();
   const hello = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
