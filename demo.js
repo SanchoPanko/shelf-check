@@ -7,23 +7,24 @@
   const diff = (a) => Math.round((Date.parse(a) - Date.parse(todayIso())) / day);
 
   const products = {
-    '34500151191': ['LNCHMT OVEN ROASTED TURKEY HILLSHIRE FARM 9OZ', 'Chilled', 'Lunchmeat', 'Chilled/Frozen', 6.49, 4.1],
+    '34500151191': ['LNCHMT OVEN ROASTED TURKEY HILLSHIRE FARM 9OZ', 'Chilled', 'Lunchmeat', 'Chilled', 6.49, 4.1],
     '16000374201': ['CEREAL CHEERIOS HONEY NUT 10.8OZ', 'Groceries', 'Breakfast Cereal & Oatmeal', 'Dry', 5.95, 3.9],
-    '894700010267': ['YGRT GREEK STRAWBERRY CHOBANI 5.3OZ', 'Chilled', 'Yogurt & Cultured Milk', 'Chilled/Frozen', 1.89, 1.1],
+    '894700010267': ['YGRT GREEK STRAWBERRY CHOBANI 5.3OZ', 'Chilled', 'Yogurt & Cultured Milk', 'Chilled', 1.89, 1.1],
     '30000650707': ['OATMEAL QUAKER INSTANT ORIGINAL 10CT', 'Groceries', 'Breakfast Cereal & Oatmeal', 'Dry', 5.49, 3.6],
     '39000045049': ['PASTA SAUCE MARINARA HUNTS 24OZ', 'Cooking & Baking', 'Pasta Sauces', 'Dry', 3.29, 2.05],
-    '46100400272': ['CHZ SHREDDED MOZZARELLA SARGENTO 16OZ', 'Chilled', 'Cheese', 'Chilled/Frozen', 7.99, 5.2],
-    '46100001073': ['CHZ SLICED MUENSTER SARGENTO 8OZ', 'Chilled', 'Cheese', 'Chilled/Frozen', 5.49, 3.4],
-    '44500976502': ['LNCHMT TURKEY BREAST ULTRA THIN HILLSHIRE 9OZ', 'Chilled', 'Lunchmeat', 'Chilled/Frozen', 6.49, 4.1],
-    '894700010120': ['YGRT RASPBERRY CHOBANI 5.3OZ', 'Chilled', 'Yogurt & Cultured Milk', 'Chilled/Frozen', 1.89, 1.1],
+    '46100400272': ['CHZ SHREDDED MOZZARELLA SARGENTO 16OZ', 'Chilled', 'Cheese', 'Chilled (freezable)', 7.99, 5.2],
+    '46100001073': ['CHZ SLICED MUENSTER SARGENTO 8OZ', 'Chilled', 'Cheese', 'Chilled (freezable)', 5.49, 3.4],
+    '44500976502': ['LNCHMT TURKEY BREAST ULTRA THIN HILLSHIRE 9OZ', 'Chilled', 'Lunchmeat', 'Chilled', 6.49, 4.1],
+    '894700010120': ['YGRT RASPBERRY CHOBANI 5.3OZ', 'Chilled', 'Yogurt & Cultured Milk', 'Chilled', 1.89, 1.1],
     '28400090858': ['CHIPS DORITOS NACHO CHEESE 9.25OZ', 'Snacks', 'Chips, Popcorn & Pretzels', 'Dry', 5.99, 3.8],
     '72250037129': ['BREAD NATURES OWN HONEY WHEAT', 'Groceries', 'Bread', 'Dry', 4.79, 3.1],
-    '13800100184': ['FRZ STOUFFERS LASAGNA 10.5OZ', 'Frozen', 'Frozen Meals & Entrées', 'Chilled/Frozen', 5.29, 3.5],
-    '70470003016': ['MILK ORGANIC VALLEY WHOLE 64OZ', 'Chilled', 'Milk & Cream', 'Chilled/Frozen', 6.99, 4.9],
+    '13800100184': ['FRZ STOUFFERS LASAGNA 10.5OZ', 'Frozen', 'Frozen Meals & Entrées', 'Frozen', 5.29, 3.5],
+    '70470003016': ['MILK ORGANIC VALLEY WHOLE 64OZ', 'Chilled', 'Milk & Cream', 'Chilled', 6.99, 4.9],
     '41196910759': ['SOUP PROGRESSO CHICKEN NOODLE 19OZ', 'Groceries', 'Soups', 'Dry', 3.79, 2.4]
   };
   const tiers = {
-    'Chilled/Frozen': { steps: [[10, 5], [20, 3], [40, 1], [50, 0]], fd: -1 },
+    'Chilled': { steps: [[10, 5], [20, 3], [40, 1], [50, 0]], fd: -1 },
+    'Chilled (freezable)': { steps: [[10, 5], [20, 3]], fd: 1 },
     Dry: { steps: [[10, 30], [20, 14], [40, 7], [50, 2]], fd: -1 }
   };
   let n = 1;
@@ -44,13 +45,13 @@
     const p = products[it.key] || [it.name || 'Unknown item', '', '', 'Dry', 0, 0];
     const g = p[3], dl = it.expiry ? diff(it.expiry) : null;
     let tier = 0, expired = false;
-    if (dl !== null) {
+    if (dl !== null && tiers[g]) {
       if (dl <= tiers[g].fd) expired = true;
       tiers[g].steps.forEach(([pct, d]) => { if (dl <= d && pct > tier) tier = pct; });
     }
     return { ...it, name: p[0], category: p[1], subcategory: p[2], group: g, price: p[4], daysLeft: dl, tier, expired, lastChecked: '', checkedBy: '' };
   }
-  const active = () => items.filter((i) => i.status === 'Active').map(enrich);
+  const active = () => items.filter((i) => i.status === 'Active').map(enrich).filter((i) => i.group !== 'Frozen');
   function home(user) {
     const t = { 10: 0, 20: 0, 40: 0, 50: 0 }; let expired = 0, nodate = 0;
     active().forEach((it) => {
@@ -61,6 +62,23 @@
     return { tiers: t, needsDiscount: t[10] + t[20] + t[40] + t[50], expired, nodate, tracked: active().length, checkedToday: checked.size, notes, store: 'Demo Store' };
   }
   const wait = (v) => new Promise((r) => setTimeout(() => r(v), 250));
+  let users = [
+    { name: 'Demo User', role: 'Manager', active: true, hasPin: true, lastLogin: 'Today 7:58' },
+    { name: 'Ana', role: 'Staff', active: true, hasPin: true, lastLogin: 'Today 7:40' },
+    { name: 'Ben', role: 'Staff', active: true, hasPin: true, lastLogin: 'Yesterday 18:02' },
+    { name: 'Chris', role: 'Staff', active: false, hasPin: true, lastLogin: 'Nov 20, 09:15' }
+  ];
+  const log = [
+    ['07:41', 'Ana', 'Login', '', ''], ['07:43', 'Ana', 'Discount', 'YGRT GREEK STRAWBERRY CHOBANI 5.3OZ', '20% on 6 units'],
+    ['07:45', 'Ana', 'Dispose', 'CHZ SLICED MUENSTER SARGENTO 8OZ', 'Disposed, 1 units, cost $3.40'],
+    ['07:50', 'Ana', 'Add date', 'CEREAL CHEERIOS HONEY NUT 10.8OZ', 'Expiry Jan 30, 2027, qty 4'],
+    ['07:58', 'Demo User', 'Login', '', ''], ['08:02', 'Ben', 'Freeze', 'FRZ STOUFFERS LASAGNA 10.5OZ', 'Frozen, 2 units']
+  ].map(([t, u, a, i, d]) => ({ time: 'Dec 7, ' + t, user: u, action: a, item: i, barcode: '', details: d }));
+  let settings = { store: 'Demo Store', autoLock: '5', coldClasses: 'Chill, Prod, Bakery, Farmers Market', frozenClasses: 'Frozen' };
+  const tierOut = () => Object.fromEntries(Object.entries(tiers).map(([g, t]) => [g, { steps: t.steps.map(([pct, days]) => ({ pct, days })), fd: t.fd }]));
+  const fz = { newSubs: ['Milk & Cream', 'Cheese', 'Yogurt & Cultured Milk', 'Butter & Margarine', 'Lunchmeat', 'Hotdogs', 'Bacon & Breakfast Sausage'].map((x) => ({ category: 'Chilled', sub: x, on: x === 'Cheese' || x === 'Butter & Margarine' })),
+    oldSubs: [['Butter', 20], ['Cheese', 139], ['Deli', 30], ['Lunch Meat/Bacon', 90], ['Milk/Cream/O.Juice', 140], ['Yogurt', 54]].map(([n, c]) => ({ name: n, count: c, on: n === 'Cheese' || n === 'Butter' })) };
+  let allNotes = [{ id: 'a1', user: 'Ana', text: 'Restock the cheese fridge', from: 'Demo User', created: 'Dec 6' }];
 
   window.DemoAPI = {
     async call(action, req) {
@@ -112,6 +130,36 @@
         case 'doneNote':
           notes = notes.filter((x) => x.id !== req.id);
           return wait(notes);
+        case 'adminSummary': {
+          const h = home(user);
+          return wait({ totals: { logins: 3, checked: checked.size + 4, added: 1, discounted: 1, frozen: 1, disposed: 1, sold: 0, lostCost: 3.4, discountValue: 2.27 },
+            people: [{ name: 'Ana', logins: 1, checked: 3, added: 1, discounted: 1, frozen: 0, disposed: 1, sold: 0, last: '2026-12-07 07:50' },
+              { name: 'Ben', logins: 1, checked: 1, added: 0, discounted: 0, frozen: 1, disposed: 0, sold: 0, last: '2026-12-07 08:02' },
+              { name: 'Demo User', logins: 1, checked: checked.size, added: 0, discounted: 0, frozen: 0, disposed: 0, sold: 0, last: '2026-12-07 07:58' }], home: h });
+        }
+        case 'adminLog': return wait(log.filter((r) => (!req.person || r.user === req.person) && (!req.kind || r.action === req.kind)).slice().reverse());
+        case 'adminUsers': return wait(users);
+        case 'adminSaveUser': {
+          if (!req.name) throw new Error('Name is required');
+          const u = users.find((x) => x.name === (req.original || req.name));
+          if (u) Object.assign(u, { name: req.name, role: req.role, active: req.active });
+          else { if (!req.pin) throw new Error('Set a PIN for the new person'); users.push({ name: req.name, role: req.role, active: true, hasPin: true, lastLogin: '' }); }
+          return wait(users);
+        }
+        case 'adminNotes': return wait(allNotes);
+        case 'adminAddNote': req.to.forEach((n) => allNotes.unshift({ id: 'a' + Math.random(), user: n, text: req.text, from: user.name, created: 'Dec 7' })); return wait(allNotes);
+        case 'adminDeleteNote': allNotes = allNotes.filter((n) => n.id !== req.id); return wait(allNotes);
+        case 'adminTiers': return wait(tierOut());
+        case 'adminSaveTiers':
+          Object.entries(req.tiers).forEach(([g, t]) => { tiers[g] = { steps: t.steps.map((x) => [x.pct, x.days]), fd: t.fd }; });
+          return wait(tierOut());
+        case 'adminSettings': return wait(settings);
+        case 'adminFreezable': return wait(fz);
+        case 'adminSaveFreezable':
+          fz.newSubs.forEach((x) => { x.on = req.newSubs.includes(x.category + '|' + x.sub); });
+          fz.oldSubs.forEach((x) => { x.on = req.oldSubs.includes(x.name); });
+          return wait(fz);
+        case 'adminSaveSettings': settings = { ...settings, store: req.store, autoLock: String(req.autoLock), coldClasses: req.coldClasses, frozenClasses: req.frozenClasses }; return wait(settings);
       }
       throw new Error('Unknown action');
     }

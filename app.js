@@ -25,6 +25,7 @@ const I = {
   lock: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="11" width="16" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
   refresh: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>',
   dots: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
+  admin: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>',
   logo: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><path d="m8 12 2.5 2.5L15 9"/></svg>'
 };
 
@@ -172,6 +173,7 @@ VIEWS.home = async ({ refresh = false } = {}) => {
     ${topbar(`${hello}, ${first}`, today, { back: false, right: `
       <span class="chip"><span class="dot"></span>${h.checkedToday} checked today</span>
       <button class="icon-btn" id="refresh" aria-label="Refresh">${I.refresh}</button>
+      ${isManager() ? `<button class="chip admin-chip" data-go="admin">${I.admin}<span>Admin</span></button>` : ''}
       <button class="icon-btn" id="lockbtn" aria-label="Lock">${I.lock}</button>` })}
     <div class="home-grid">
       <div class="tiles">
@@ -209,7 +211,7 @@ function renderNotes(notes) {
   if (!box) return;
   S.home.notes = notes;
   box.innerHTML = `<h3>My notes ${notes.length ? `<span class="badge">${notes.length}</span>` : ''}</h3>
-    ${notes.length ? notes.map((n) => `<div class="note"><button class="check" data-done="${esc(n.id)}" aria-label="Mark done"></button>
+    ${notes.length ? notes.map((n) => `<div class="note"><button class="check" data-done="${esc(n.id)}" aria-label="Mark done"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg></button>
       <div>${esc(n.text)}<small>${n.from && n.from !== S.user.name ? 'From ' + esc(n.from) + ' · ' : ''}${esc(n.created)}</small></div></div>`).join('')
       : '<div class="empty-notes">No notes. Add a reminder for yourself below.</div>'}
     <form class="note-add" id="noteform"><input id="notein" placeholder="Add a note…" maxlength="300"><button>Add</button></form>`;
@@ -235,7 +237,7 @@ VIEWS.discount = async () => {
         <div class="pct">${t}%</div><div class="lbl">${labels[t]}</div>
         <div class="n"><b>${h.tiers[t] || 0}</b><span>item${h.tiers[t] === 1 ? '' : 's'}</span></div>
       </button>`).join('')}</div>
-    <p class="hint">Chilled/frozen and dry items have their own timing. A manager can change the days in the Tiers sheet.</p>`);
+    <p class="hint">Chilled, freezable chilled and dry items each have their own timing. Managers can change it under Admin → Discount rules.</p>`);
 };
 
 VIEWS.list = async ({ kind, tier }) => {
@@ -298,14 +300,17 @@ function openSheet(html) {
 function closeSheet() { sheetRoot.innerHTML = ''; }
 
 function stepper(id, val) {
-  return `<div class="stepper"><button type="button" data-step="-1" data-for="${id}">−</button>
+  const minus = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14"/></svg>';
+  const plus = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14M12 5v14"/></svg>';
+  return `<div class="stepper"><button type="button" data-step="-1" data-for="${id}" aria-label="Less">${minus}</button>
     <input id="${id}" type="number" inputmode="numeric" min="0" value="${val ?? ''}" placeholder="—">
-    <button type="button" data-step="1" data-for="${id}">+</button></div>`;
+    <button type="button" data-step="1" data-for="${id}" aria-label="More">${plus}</button></div>`;
 }
 function wireSteppers(root) {
   root.querySelectorAll('[data-step]').forEach((b) => b.onclick = () => {
     const inp = root.querySelector('#' + b.dataset.for);
-    inp.value = Math.max(0, (Number(inp.value) || 0) + Number(b.dataset.step));
+    const v = (Number(inp.value) || 0) + Number(b.dataset.step);
+    inp.value = inp.dataset.neg ? v : Math.max(0, v);
   });
 }
 
@@ -440,6 +445,13 @@ async function found(code) {
   let r;
   try { r = await api('lookup', { barcode: code }); } catch (e) { toast(e.message, true); resumeScanning(); return; }
   const p = r.product;
+  if (p && p.group === 'Frozen') {
+    box.innerHTML = `<div class="muted">Barcode ${esc(code)}</div><h3>${esc(p.name)}</h3>
+      <div class="empty" style="padding:30px 10px"><div class="big">❄️</div><h3>Frozen items aren't tracked</h3><p>No date needed for this one.</p></div>
+      <button class="btn accent wide" id="skip">Scan next</button>`;
+    document.getElementById('skip').onclick = () => { box.className = 'panel placeholder-panel'; box.innerHTML = 'Ready for the next barcode.'; document.getElementById('bc').value = ''; resumeScanning(); };
+    return;
+  }
   const quick = [[7, '1 week'], [14, '2 weeks'], [30, '1 month'], [90, '3 months'], [180, '6 months'], [365, '1 year']];
   box.innerHTML = `
     <div class="muted">Barcode ${esc(code)}</div>
@@ -476,6 +488,191 @@ async function found(code) {
     document.getElementById('bc').value = '';
     resumeScanning();
   }
+}
+
+// ---------- admin (managers only) ----------
+const isManager = () => String(S.user?.role || '').toLowerCase() === 'manager';
+const ADMIN_TABS = [['overview', 'Overview'], ['activity', 'Activity'], ['staff', 'Staff'], ['notes', 'Notes'], ['rules', 'Discount rules'], ['settings', 'Settings']];
+const RANGES = [['today', 'Today', 0], ['7', 'Last 7 days', 6], ['30', 'Last 30 days', 29]];
+const rangeDates = (r) => { const n = (RANGES.find((x) => x[0] === r) || RANGES[0])[2]; return { from: addDays(-n), to: addDays(0) }; };
+const A = { range: 'today', person: '', kind: '' };
+
+VIEWS.admin = ({ tab = 'overview' } = {}) => {
+  if (!isManager()) return go('home');
+  render(`${topbar('Admin', 'Manage your team, rules and reports')}
+    <nav class="tabs">${ADMIN_TABS.map(([k, l]) => `<button class="tab ${k === tab ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</nav>
+    <section id="admin-body"><div class="loading"><div class="spinner"></div></div></section>`);
+  app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
+    stack[stack.length - 1].params = { tab: b.dataset.tab };
+    VIEWS.admin({ tab: b.dataset.tab });
+  });
+  ADMIN[tab]().catch((e) => toast(e.message, true));
+};
+const body = () => document.getElementById('admin-body');
+const rangeChips = (cb) => {
+  const html = `<div class="seg">${RANGES.map(([k, l]) => `<button class="${A.range === k ? 'on' : ''}" data-range="${k}">${l}</button>`).join('')}</div>`;
+  setTimeout(() => body()?.querySelectorAll('[data-range]').forEach((b) => b.onclick = () => { A.range = b.dataset.range; cb(); }));
+  return html;
+};
+
+const ADMIN = {
+  async overview() {
+    const r = await api('adminSummary', rangeDates(A.range));
+    const t = r.totals;
+    const kpi = (v, l, cls = '') => `<div class="kpi ${cls}"><b>${v}</b><span>${l}</span></div>`;
+    body().innerHTML = `${rangeChips(ADMIN.overview)}
+      <div class="kpis">
+        ${kpi(t.checked, 'items checked')}${kpi(t.added, 'new dates added')}${kpi(t.discounted, 'discounts applied', 't20')}
+        ${kpi(t.frozen, 'frozen', 'tfd')}${kpi(t.disposed, 'disposed', 't50')}${kpi(money(t.lostCost), 'cost lost to disposal', 't50')}
+      </div>
+      <div class="kpis small">
+        ${kpi(r.home.needsDiscount, 'need a discount now')}${kpi(r.home.expired, 'waiting for freeze/dispose')}${kpi(r.home.nodate, 'dates to fix')}${kpi(t.logins, 'logins')}
+      </div>
+      <div class="panel"><h3>By person</h3>
+      ${r.people.length ? `<table class="tbl"><thead><tr><th>Person</th><th>Logins</th><th>Checked</th><th>Added</th><th>Discounted</th><th>Frozen</th><th>Disposed</th><th>Last active</th></tr></thead>
+        <tbody>${r.people.map((p) => `<tr><td><b>${esc(p.name)}</b></td><td>${p.logins}</td><td>${p.checked}</td><td>${p.added}</td><td>${p.discounted}</td><td>${p.frozen}</td><td>${p.disposed}</td><td class="muted">${esc(p.last)}</td></tr>`).join('')}</tbody></table>`
+        : '<div class="muted">Nobody has used the app in this period yet.</div>'}</div>`;
+  },
+
+  async activity() {
+    const [rows, users] = await Promise.all([api('adminLog', { ...rangeDates(A.range), person: A.person, kind: A.kind }), api('adminUsers')]);
+    const kinds = ['Login', 'Logout', 'Scan', 'Add date', 'Discount', 'Sold', 'Freeze', 'Dispose', 'Check', 'Change date', 'Remove', 'Note', 'Admin'];
+    body().innerHTML = `${rangeChips(ADMIN.activity)}
+      <div class="filters">
+        <select id="f-person"><option value="">Everyone</option>${users.map((u) => `<option ${A.person === u.name ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>
+        <select id="f-kind"><option value="">All actions</option>${kinds.map((k) => `<option ${A.kind === k ? 'selected' : ''}>${k}</option>`).join('')}</select>
+      </div>
+      <div class="panel">${rows.length ? `<table class="tbl"><thead><tr><th>When</th><th>Person</th><th>Action</th><th>Item</th><th>Details</th></tr></thead>
+        <tbody>${rows.map((r) => `<tr><td class="muted nowrap">${esc(r.time)}</td><td>${esc(r.user)}</td><td><span class="tag tag-${esc(r.action.replace(/\s/g, '-').toLowerCase())}">${esc(r.action)}</span></td><td>${esc(r.item)}</td><td class="muted">${esc(r.details)}</td></tr>`).join('')}</tbody></table>
+        ${rows.length >= 300 ? '<div class="muted" style="margin-top:10px">Showing the latest 300. Narrow the dates or filters to see more.</div>' : ''}`
+        : '<div class="muted">No activity matches these filters.</div>'}</div>`;
+    document.getElementById('f-person').onchange = (e) => { A.person = e.target.value; ADMIN.activity(); };
+    document.getElementById('f-kind').onchange = (e) => { A.kind = e.target.value; ADMIN.activity(); };
+  },
+
+  async staff(list) {
+    const users = list || await api('adminUsers');
+    body().innerHTML = `<div class="row-head"><div class="muted">${users.filter((u) => u.active).length} active · ${users.length} total</div>
+        <button class="btn accent" id="adduser">+ Add person</button></div>
+      <div class="list">${users.map((u, i) => `<article class="item person ${u.active ? '' : 'inactive'}">
+        <div class="item-top"><div class="avatar">${esc(u.name.slice(0, 1).toUpperCase())}</div>
+          <div style="flex:1"><div class="item-name">${esc(u.name)}</div>
+          <div class="item-meta">${u.role}${u.active ? '' : ' · Turned off'}${u.lastLogin ? ' · last in ' + esc(u.lastLogin) : ' · never logged in'}${u.hasPin ? '' : ' · no PIN'}</div></div>
+          <button class="btn" data-edit="${i}">Edit</button></div></article>`).join('')}</div>`;
+    document.getElementById('adduser').onclick = () => userSheet(null);
+    body().querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => userSheet(users[b.dataset.edit]));
+  },
+
+  async notes() {
+    const [notes, users] = await Promise.all([api('adminNotes'), api('adminUsers')]);
+    const active = users.filter((u) => u.active);
+    body().innerHTML = `<div class="panel"><h3>Send a note</h3><div class="muted">It shows up in their notes after they log in.</div>
+        <div class="field"><label>To</label><div class="quick" id="to">${active.map((u) => `<button type="button" data-to="${esc(u.name)}">${esc(u.name)}</button>`).join('')}
+          <button type="button" data-all="1">Everyone</button></div></div>
+        <div class="field"><label>Note</label><textarea id="ntext" maxlength="300" placeholder="e.g. Please check the yogurt fridge first today"></textarea></div>
+        <div style="margin-top:16px"><button class="btn accent wide" id="send">Send note</button></div></div>
+      <div class="panel" style="margin-top:18px"><h3>Open notes</h3>
+        ${notes.length ? notes.map((n) => `<div class="note"><div style="flex:1">${esc(n.text)}<small>To ${esc(n.user)} · from ${esc(n.from)} · ${esc(n.created)}</small></div>
+          <button class="btn" data-del="${esc(n.id)}">Remove</button></div>`).join('') : '<div class="muted">No open notes.</div>'}</div>`;
+    const to = document.getElementById('to');
+    to.querySelectorAll('[data-to]').forEach((b) => b.onclick = () => b.classList.toggle('on'));
+    to.querySelector('[data-all]').onclick = (e) => { const on = !e.target.classList.contains('on'); e.target.classList.toggle('on', on); to.querySelectorAll('[data-to]').forEach((b) => b.classList.toggle('on', on)); };
+    document.getElementById('send').onclick = async (e) => {
+      const names = [...to.querySelectorAll('[data-to].on')].map((b) => b.dataset.to);
+      const text = document.getElementById('ntext').value.trim();
+      if (!names.length) return toast('Pick who gets the note', true);
+      if (!text) return toast('Write the note first', true);
+      e.target.disabled = true;
+      try { await api('adminAddNote', { to: names, text }); toast('Note sent'); ADMIN.notes(); } catch (er) { toast(er.message, true); e.target.disabled = false; }
+    };
+    body().querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
+      try { await api('adminDeleteNote', { id: b.dataset.del }); ADMIN.notes(); } catch (er) { toast(er.message, true); }
+    });
+  },
+
+  async rules() {
+    const [tiers, fz] = await Promise.all([api('adminTiers'), api('adminFreezable')]);
+    const groups = Object.keys(tiers);
+    const isFz = (g) => /freezable/i.test(g);
+    body().innerHTML = `<p class="hint" style="margin:0 4px 16px">Each discount starts when an item has this many days left before its expiration date. 0 is the expiration day, −1 the day after. Frozen items are not tracked.</p>
+      <div class="rules">${groups.map((g, gi) => `<div class="panel"><h3>${esc(g)}</h3>
+        <div class="muted" style="margin-bottom:6px">${isFz(g) ? 'Cheese, butter and other chilled items you can freeze. Never more than 20% off, then freeze.' : /chill/i.test(g) ? 'Chilled items that can’t be frozen.' : 'Shelf-stable items.'}</div>
+        ${tiers[g].steps.slice().sort((a, b) => a.pct - b.pct).map((st, i) => `<div class="rule t${st.pct}"><span class="rule-pct">${st.pct}%</span>
+          <span class="rule-txt">at</span>${stepper(`r${gi}_${i}`, st.days)}<span class="rule-txt">days left</span>
+          <input type="hidden" id="p${gi}_${i}" value="${st.pct}"></div>`).join('')}
+        <div class="rule tfd"><span class="rule-pct" style="font-size:15px">${isFz(g) ? 'Freeze' : 'Dispose'}</span><span class="rule-txt">at</span>${stepper(`fd${gi}`, tiers[g].fd)}<span class="rule-txt">days left</span></div>
+      </div>`).join('')}</div>
+      <div style="margin-top:18px"><button class="btn accent wide" id="saverules">Save discount rules</button></div>
+      <div class="panel" style="margin-top:22px"><h3>Which chilled items can be frozen?</h3>
+        <div class="muted">Tap to switch. Highlighted items follow the <b>Chilled (freezable)</b> rules.</div>
+        ${fz.newSubs.length ? `<div class="field"><label>New categories</label><div class="quick" id="fz-new">${fz.newSubs.map((x) => `<button type="button" class="${x.on ? 'on' : ''}" data-k="${esc(x.category + '|' + x.sub)}">${esc(x.sub)}</button>`).join('')}</div></div>` : ''}
+        ${fz.oldSubs.length ? `<div class="field"><label>Current product groups (until products get their new category)</label><div class="quick" id="fz-old">${fz.oldSubs.map((x) => `<button type="button" class="${x.on ? 'on' : ''}" data-k="${esc(x.name)}">${esc(x.name)} · ${x.count}</button>`).join('')}</div></div>` : ''}
+        <div style="margin-top:18px"><button class="btn accent wide" id="savefz">Save freezable items</button></div></div>`;
+    body().querySelectorAll('.rule .stepper input').forEach((inp) => { inp.removeAttribute('min'); inp.dataset.neg = '1'; });
+    wireSteppers(body());
+    body().querySelectorAll('#fz-new button, #fz-old button').forEach((b) => b.onclick = () => b.classList.toggle('on'));
+    document.getElementById('saverules').onclick = async (e) => {
+      const out = {};
+      groups.forEach((g, gi) => {
+        const n = tiers[g].steps.length;
+        out[g] = { steps: [], fd: Number(document.getElementById(`fd${gi}`).value) || 0 };
+        for (let i = 0; i < n; i++) out[g].steps.push({ pct: Number(document.getElementById(`p${gi}_${i}`).value), days: Number(document.getElementById(`r${gi}_${i}`).value) || 0 });
+      });
+      e.target.disabled = true;
+      try { await api('adminSaveTiers', { tiers: out }); toast('Discount rules saved'); S.home = null; } catch (er) { toast(er.message, true); }
+      e.target.disabled = false;
+    };
+    document.getElementById('savefz').onclick = async (e) => {
+      const pick = (sel) => [...body().querySelectorAll(sel + ' button.on')].map((b) => b.dataset.k);
+      e.target.disabled = true;
+      try { await api('adminSaveFreezable', { newSubs: pick('#fz-new'), oldSubs: pick('#fz-old') }); toast('Freezable items saved'); S.home = null; } catch (er) { toast(er.message, true); }
+      e.target.disabled = false;
+    };
+  },
+
+  async settings() {
+    const st = await api('adminSettings');
+    body().innerHTML = `<div class="panel">
+      <div class="field" style="margin-top:0"><label>Store name</label><input id="s-store" value="${esc(st.store)}"></div>
+      <div class="field"><label>Lock the app after this many idle minutes</label>${stepper('s-lock', st.autoLock || 5)}</div>
+      <div class="field"><label>Old product classes treated as Chilled</label><input id="s-cold" value="${esc(st.coldClasses)}">
+        <div class="muted" style="margin-top:6px">Used until a product has its new category. Separate with commas.</div></div>
+      <div class="field"><label>Old product classes that are frozen (not tracked)</label><input id="s-frozen" value="${esc(st.frozenClasses || 'Frozen')}"></div>
+      <div style="margin-top:20px"><button class="btn accent wide" id="savesettings">Save settings</button></div></div>`;
+    wireSteppers(body());
+    document.getElementById('savesettings').onclick = async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await api('adminSaveSettings', { store: document.getElementById('s-store').value.trim(), autoLock: Math.max(1, Number(document.getElementById('s-lock').value) || 5), coldClasses: document.getElementById('s-cold').value, frozenClasses: document.getElementById('s-frozen').value });
+        S.store = r.store; S.autoLock = Number(r.autoLock) || 5; resetIdle(); toast('Settings saved');
+      } catch (er) { toast(er.message, true); }
+      e.target.disabled = false;
+    };
+  }
+};
+
+function userSheet(u) {
+  const sh = openSheet(`<h3>${u ? 'Edit ' + esc(u.name) : 'Add a person'}</h3>
+    <div class="field"><label>Name</label><input id="u-name" value="${esc(u?.name || '')}" placeholder="First name"></div>
+    <div class="field"><label>Role</label><div class="seg" id="u-role">
+      <button type="button" data-role="Staff" class="${(u?.role || 'Staff') === 'Staff' ? 'on' : ''}">Staff</button>
+      <button type="button" data-role="Manager" class="${u?.role === 'Manager' ? 'on' : ''}">Manager</button></div></div>
+    ${u ? `<div class="field"><label>Can log in</label><div class="seg" id="u-active">
+      <button type="button" data-active="1" class="${u.active ? 'on' : ''}">On</button>
+      <button type="button" data-active="0" class="${u.active ? '' : 'on'}">Off</button></div></div>` : ''}
+    <div class="field"><label>${u ? 'New PIN (leave empty to keep the current one)' : 'PIN (4 to 8 digits)'}</label>
+      <input id="u-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password" placeholder="••••"></div>
+    <div class="row"><button class="btn" id="cancel">Cancel</button><button class="btn accent" id="ok">${u ? 'Save' : 'Add person'}</button></div>`);
+  const pick = (id, attr) => sh.querySelectorAll(`#${id} button`).forEach((b) => b.onclick = () => { sh.querySelectorAll(`#${id} button`).forEach((x) => x.classList.remove('on')); b.classList.add('on'); });
+  pick('u-role'); if (u) pick('u-active');
+  sh.querySelector('#cancel').onclick = closeSheet;
+  sh.querySelector('#ok').onclick = async (e) => {
+    const req = { original: u?.name || '', name: sh.querySelector('#u-name').value.trim(), pin: sh.querySelector('#u-pin').value.trim(),
+      role: sh.querySelector('#u-role .on').dataset.role, active: u ? sh.querySelector('#u-active .on').dataset.active === '1' : true };
+    e.target.disabled = true;
+    try { const list = await api('adminSaveUser', req); closeSheet(); toast(u ? 'Saved' : req.name + ' added'); ADMIN.staff(list); }
+    catch (er) { toast(er.message, true); e.target.disabled = false; }
+  };
 }
 
 // ---------- start ----------
