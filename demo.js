@@ -94,7 +94,7 @@
     async call(action, req) {
       const user = { name: 'Demo User', role: 'Manager' };
       switch (action) {
-        case 'info': return wait({ store: 'Demo Store', version: '1.5' });
+        case 'info': return wait({ store: 'Demo Store', version: '1.7' });
         case 'login':
           if (String(req.pin) !== '1234') { await wait(); throw new Error('PIN not recognized (demo PIN is 1234)'); }
           return wait({ token: 'demo', user, autoLock: 5, home: home(user) });
@@ -105,10 +105,18 @@
             req.kind === 'expired' ? it.expired :
             req.kind === 'nodate' ? it.daysLeft === null :
             req.kind === 'recount' ? false :
+            req.kind === 'all' ? true :
             !it.expired && it.tier === Number(req.tier) && it.discount < it.tier);
           out.sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999));
           if (req.kind === 'recount') return wait(recountGroups());
           return wait(out);
+        }
+        case 'scanData': {
+          const code = { Chilled: 'C', 'Chilled (freezable)': 'F', Dry: 'D', Frozen: 'Z' };
+          const p = {}, b = {};
+          Object.entries(products).forEach(([k, v]) => { p[k] = [v[0], v[1], v[2], code[v[3]] || 'D', v[4]]; });
+          active().forEach((i) => (b[i.key] = b[i.key] || []).push([i.id, i.expiry, i.qty, i.received]));
+          return wait({ p, u: {}, b });
         }
         case 'lookup': {
           const key = String(req.barcode).replace(/\D/g, '').replace(/^0+/, '');
@@ -121,7 +129,7 @@
         case 'addItem': {
           const key = String(req.barcode).replace(/\D/g, '').replace(/^0+/, '');
           if (!products[key] && !req.name) throw new Error('This barcode is not in Products. Type the item name.');
-          if (!products[key]) products[key] = [req.name, '', '', 'Dry', 0, 0];
+          if (!products[key]) products[key] = [req.name, '', '', req.group || 'Dry', 0, 0];
           const it = { id: 'D' + n++, key, barcode: req.barcode, expiry: req.expiry, qty: Number(req.qty) || null, discount: 0, status: 'Active', notes: req.notes || '', counted: true, received: addDays(0) };
           let replaced = 0;
           items.forEach((x) => { if (x.status === 'Active' && x.key === key && x.expiry === req.expiry) { x.status = 'Sold'; replaced++; } });

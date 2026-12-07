@@ -1,6 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '1.6'; // see CHANGELOG.md
-const MIN_SCRIPT = '1.5'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '1.7'; // see CHANGELOG.md
+const MIN_SCRIPT = '1.7'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
 const TIERS = [10, 20, 40, 50];
@@ -29,6 +29,7 @@ const I = {
   refresh: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>',
   dots: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
   admin: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>',
+  search: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
   logo: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><path d="m8 12 2.5 2.5L15 9"/></svg>'
 };
 
@@ -59,10 +60,10 @@ async function apiCall(action, body) {
 }
 
 let toastTimer;
-function toast(msg, err = false) {
+function toast(msg, err = false, ms = 2600) {
   const t = document.getElementById('toast');
   t.textContent = msg; t.className = 'show' + (err ? ' err' : '');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = err ? 'err' : ''; }, 2600);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = err ? 'err' : ''; }, ms);
 }
 
 function render(html) { app.innerHTML = `<div class="view">${html}</div>`; window.scrollTo(0, 0); }
@@ -104,7 +105,7 @@ function resetIdle() {
 
 function lock(msg) {
   if (S.token && !DEMO) api('logout').catch(() => {});
-  S.token = null; S.user = null; stack.length = 0; closeSheet(); stopCamera();
+  S.token = null; S.user = null; S.scan = null; stack.length = 0; closeSheet(); stopCamera();
   VIEWS.login({ msg });
 }
 
@@ -188,6 +189,7 @@ VIEWS.home = async ({ refresh = false } = {}) => {
       <button class="icon-btn" id="refresh" aria-label="Refresh">${I.refresh}</button>
       ${isManager() ? `<button class="chip admin-chip" data-go="admin">${I.admin}<span>Admin</span></button>` : ''}
       <button class="icon-btn" id="lockbtn" aria-label="Lock">${I.lock}</button>` })}
+    <button class="search-bar" data-go="search">${I.search}<span>Search any item by name or barcode</span></button>
     <div class="home-grid">
       <div class="tiles">
         <button class="tile big discount" data-go="discount">
@@ -219,6 +221,7 @@ VIEWS.home = async ({ refresh = false } = {}) => {
       </aside>
     </div>`);
   renderNotes(h.notes);
+  loadScanData();
   document.getElementById('lockbtn').onclick = () => lock('');
   document.getElementById('refresh').onclick = () => VIEWS.home({ refresh: true });
 };
@@ -337,7 +340,9 @@ function itemCard(it, kind, tier, i) {
     : kind === 'expired'
       ? `<button class="btn primary" style="background:#2563eb" data-act="freeze" data-id="${esc(it.id)}">Freeze</button>
          <button class="btn danger" data-act="dispose" data-id="${esc(it.id)}">Dispose</button>`
-      : `<button class="btn primary" style="background:var(--accent)" data-act="redate" data-id="${esc(it.id)}">Set date</button>`;
+      : kind === 'ok'
+        ? `<button class="btn" data-act="sold" data-id="${esc(it.id)}">Sold out</button>`
+        : `<button class="btn primary" style="background:var(--accent)" data-act="redate" data-id="${esc(it.id)}">Set date</button>`;
   return `<article class="item" style="animation-delay:${Math.min(i, 12) * 30}ms">
     <div class="item-top">
       <div style="flex:1"><div class="item-name">${esc(it.name)}</div>
@@ -469,8 +474,9 @@ function beep() {
   } catch (e) {}
 }
 
-VIEWS.scan = () => {
-  render(`${topbar('Register new date', 'Scan a barcode or type it in')}
+VIEWS.scan = ({ code = '' } = {}) => {
+  loadScanData();
+  render(`${topbar('Register new date', 'Scan a barcode or type it in', { right: `<span class="chip saving" id="saving" hidden><span></span></span>` })}
     <div class="scan-grid">
       <div>
         <div class="camera" id="cam"><video id="video" playsinline muted></video><div class="frame"></div>
@@ -484,10 +490,12 @@ VIEWS.scan = () => {
     const v = document.getElementById('bc').value.replace(/\D/g, '');
     if (v) found(v);
   };
-  startCamera();
+  startCamera(!!code);
+  paintSaving();
+  if (code) { document.getElementById('bc').value = code; loadScanData().then(() => found(code)); }
 };
 
-async function startCamera() {
+async function startCamera(paused = false) {
   const msg = document.getElementById('cammsg'), video = document.getElementById('video');
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
@@ -501,6 +509,7 @@ async function startCamera() {
   }
   let det;
   try { det = await getDetector(); } catch (e) { msg.textContent = 'Could not load the scanner. Type the barcode below.'; return; }
+  if (paused) return; // an item is already open; scanning starts again after it is saved
   const tick = async () => {
     if (!stream) return;
     try {
@@ -522,70 +531,246 @@ function resumeScanning() {
   }); }
 }
 
+// ---------- scanner data kept on the iPad, so each scan shows up right away ----------
+const GCODE = { C: 'Chilled', F: 'Chilled (freezable)', D: 'Dry', Z: 'Frozen' };
+const GTOCODE = { Chilled: 'C', 'Chilled (freezable)': 'F', Dry: 'D', Frozen: 'Z' };
+const normKey = (c) => String(c || '').replace(/\D/g, '').replace(/^0+/, '');
+let scanLoad = null;
+function loadScanData(force) {
+  if (!force && S.scan && Date.now() - S.scan.at < 10 * 60000) return Promise.resolve(S.scan);
+  if (scanLoad) return scanLoad;
+  // No progress bar: this runs quietly in the background.
+  scanLoad = apiCall('scanData', {}).then((d) => { if (S.token) S.scan = { ...d, at: Date.now() }; return S.scan; })
+    .catch(() => S.scan || null).finally(() => { scanLoad = null; });
+  return scanLoad;
+}
+function localLookup(code) {
+  const d = S.scan; if (!d) return null;
+  const key = normKey(code), p = d.p[key], u = d.u[key];
+  const product = p ? { name: p[0], category: p[1], subcategory: p[2], group: GCODE[p[3]], price: p[4] }
+    : u ? { name: u[0], category: '', subcategory: '', group: GCODE[u[1]], price: 0, remembered: true } : null;
+  return { product, batches: (d.b[key] || []).map(([id, expiry, qty, received]) => ({ id, expiry, qty, received })) };
+}
+/** Updates the local copy straight away, so scanning the same item again shows the new date. */
+function patchLocal(key, exp, counts, qty, name, group) {
+  const d = S.scan; if (!d) return null;
+  let list = (d.b[key] || []).filter((b) => b[1] !== exp);
+  counts.forEach((c) => {
+    const b = list.find((x) => x[0] === c.id); if (!b) return;
+    if (Number(c.qty) === 0) list = list.filter((x) => x !== b); else b[2] = Number(c.qty);
+  });
+  const tmp = 'tmp' + Date.now();
+  list.push([tmp, exp, Number(qty) || null, addDays(0)]);
+  d.b[key] = list;
+  if (!d.p[key] && name) d.u[key] = [name, GTOCODE[group] || 'D'];
+  return tmp;
+}
+let savingCount = 0;
+function paintSaving() {
+  const el = document.getElementById('saving');
+  if (el) { el.hidden = !savingCount; el.querySelector('span').textContent = `Saving ${savingCount}…`; }
+}
+function bgSave(body, label, key, tmp) {
+  savingCount++; paintSaving();
+  api('addItem', body).then((res) => {
+    const b = S.scan?.b[key]?.find((x) => x[0] === tmp);
+    if (b && res?.id) b[0] = res.id;
+    if (res?.replaced) toast(`${label}: older entry with the same date replaced`);
+    S.home = null;
+  }).catch((e) => {
+    toast(`Not saved: ${label}. ${e.message} Scan it again.`, true, 7000);
+    loadScanData(true);
+  }).finally(() => { savingCount--; paintSaving(); });
+}
+
+// ---------- date entry: keypad + calendar + quick buttons ----------
+const dateOrder = () => localStorage.getItem('dateOrder') || 'mdy';
+function parseTyped(d, order) {
+  let y = null, m, dd;
+  if (order === 'mdy') {
+    if (![4, 6, 8].includes(d.length)) return null;
+    m = +d.slice(0, 2); dd = +d.slice(2, 4);
+    if (d.length === 6) y = 2000 + +d.slice(4); else if (d.length === 8) y = +d.slice(4);
+  } else {
+    if (d.length === 6) { y = 2000 + +d.slice(0, 2); m = +d.slice(2, 4); dd = +d.slice(4); }
+    else if (d.length === 8) { y = +d.slice(0, 4); m = +d.slice(4, 6); dd = +d.slice(6); }
+    else return null;
+  }
+  if (y === null) { y = new Date().getFullYear(); if (iso(new Date(y, m - 1, dd)) < addDays(-30)) y++; }
+  const dt = new Date(y, m - 1, dd);
+  if (m < 1 || m > 12 || dt.getMonth() !== m - 1 || dt.getDate() !== dd) return null;
+  return iso(dt);
+}
+function dateEntryHtml() {
+  const quick = [[7, '1 week'], [14, '2 weeks'], [30, '1 month'], [90, '3 months'], [180, '6 months'], [365, '1 year']];
+  return `<div class="date-entry">
+    <div class="date-display"><div class="dd-main"><div class="dd-val" id="ddv"></div><div class="dd-hint" id="ddh"></div></div>
+      <span class="cal-btn" aria-label="Pick from calendar">${I.cal}<input type="date" id="exp" min="${addDays(-30)}"></span></div>
+    <div class="dkeys">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((k) => `<button type="button" data-dk="${k}">${k}</button>`).join('')}
+      <button type="button" data-dk="order" class="ghost" id="dorder"></button><button type="button" data-dk="0">0</button>
+      <button type="button" data-dk="del" class="ghost" aria-label="Delete">⌫</button></div>
+    <div class="quick">${quick.map(([d, l]) => `<button type="button" data-d="${d}">+${l}</button>`).join('')}</div></div>`;
+}
+/** Wires the date entry inside root. onDate(isoOrEmpty) runs on every change. Returns a function that reads the date. */
+function wireDateEntry(root, onDate) {
+  let digits = '';
+  const exp = root.querySelector('#exp'), val = root.querySelector('#ddv'), hint = root.querySelector('#ddh'), ord = root.querySelector('#dorder');
+  const fromIso = (v) => { const [y, m, d] = v.split('-'); return dateOrder() === 'mdy' ? m + d + y : y + m + d; };
+  const paint = () => {
+    const o = dateOrder();
+    ord.textContent = o === 'mdy' ? 'M/D/Y' : 'Y/M/D';
+    const sizes = o === 'mdy' ? [2, 2, 4] : digits.length > 6 ? [4, 2, 2] : [2, 2, 2];
+    const ph = o === 'mdy' ? ['MM', 'DD', 'YY'] : ['YY', 'MM', 'DD'];
+    let i = 0;
+    val.innerHTML = sizes.map((n, k) => { const part = digits.slice(i, i + n); i += n; return part ? `<b>${part}</b>` : `<span>${ph[k]}</span>`; }).join('<i>/</i>');
+    const v = parseTyped(digits, o);
+    exp.value = v || '';
+    if (v) {
+      const dl = Math.round((Date.parse(v) - Date.parse(addDays(0))) / 86400000);
+      const bad = v < addDays(-30) || v > addDays(3650);
+      hint.className = 'dd-hint ' + (bad ? 'bad' : 'ok');
+      hint.textContent = niceDate(v) + (bad ? ' · check the year' : ` · ${dl < 0 ? Math.abs(dl) + ' days ago' : dl === 0 ? 'today' : dl + ' days left'}`);
+    } else {
+      hint.className = 'dd-hint';
+      hint.textContent = !digits ? 'Type the date, or use the calendar or quick buttons'
+        : (o === 'mdy' ? (digits.length < 4 ? 'Keep typing: month, day, then year (optional)' : 'Not a real date. Check it') : (digits.length < 6 ? 'Keep typing: year, month, day' : 'Not a real date. Check it'));
+    }
+    onDate(exp.value);
+  };
+  const press = (k) => {
+    root.querySelectorAll('[data-d]').forEach((x) => x.classList.remove('on'));
+    if (k === 'del') digits = digits.slice(0, -1);
+    else if (k === 'order') {
+      const v = exp.value;
+      localStorage.setItem('dateOrder', dateOrder() === 'mdy' ? 'ymd' : 'mdy');
+      digits = v ? fromIso(v) : '';
+    } else if (digits.length < 8) digits += k;
+    paint();
+  };
+  root.querySelectorAll('[data-dk]').forEach((b) => b.onclick = () => press(b.dataset.dk));
+  root.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => {
+    digits = fromIso(addDays(Number(b.dataset.d))); paint();
+    root.querySelectorAll('[data-d]').forEach((x) => x.classList.remove('on')); b.classList.add('on');
+  });
+  exp.addEventListener('change', () => { if (exp.value) { digits = fromIso(exp.value); paint(); } });
+  exp.addEventListener('click', () => { try { exp.showPicker(); } catch (e) {} });
+  // Typing on a keyboard (when not in a text box) goes into the date too.
+  document.onkeydown = (e) => {
+    if (!document.body.contains(exp) || /INPUT|TEXTAREA/.test(document.activeElement?.tagName)) return;
+    if (/^\d$/.test(e.key)) { e.preventDefault(); press(e.key); } else if (e.key === 'Backspace') { e.preventDefault(); press('del'); }
+  };
+  paint();
+  return () => exp.value;
+}
+
 async function found(code) {
   const box = document.getElementById('result');
-  box.className = 'panel'; box.innerHTML = '<div class="loading"><div class="spinner"></div></div>';
-  let r;
-  try { r = await api('lookup', { barcode: code }); } catch (e) { toast(e.message, true); resumeScanning(); return; }
-  const p = r.product;
+  box.className = 'panel';
+  let r = localLookup(code);
+  if (!r) {
+    box.innerHTML = '<div class="loading"><div class="spinner"></div></div>';
+    try { r = await api('lookup', { barcode: code }); } catch (e) { toast(e.message, true); resumeScanning(); return; }
+  }
+  const key = normKey(code), p = r.product, known = !!(p && !p.remembered);
   if (p && p.group === 'Frozen') {
     box.innerHTML = `<div class="muted">Barcode ${esc(code)}</div><h3>${esc(p.name)}</h3>
       <div class="empty" style="padding:30px 10px"><div class="big">❄️</div><h3>Frozen items aren't tracked</h3><p>No date needed for this one.</p></div>
       <button class="btn accent wide" id="skip">Scan next</button>`;
-    document.getElementById('skip').onclick = () => { box.className = 'panel placeholder-panel'; box.innerHTML = 'Ready for the next barcode.'; document.getElementById('bc').value = ''; resumeScanning(); };
+    document.getElementById('skip').onclick = reset;
     return;
   }
-  const quick = [[7, '1 week'], [14, '2 weeks'], [30, '1 month'], [90, '3 months'], [180, '6 months'], [365, '1 year']];
+  const groups = [['Chilled', 'Chilled'], ['Chilled (freezable)', 'Chilled, can freeze'], ['Dry', 'Dry']];
   box.innerHTML = `
     <div class="muted">Barcode ${esc(code)}</div>
-    ${p ? `<h3>${esc(p.name)}</h3><div class="muted">${esc([p.category, p.subcategory].filter(Boolean).join(' · '))}${p.group ? ' · ' + esc(p.group) : ''}${p.price ? ' · ' + money(p.price) : ''}</div>`
-        : `<h3>New item</h3><span class="tag-new">Not in the product list</span>
-           <div class="field"><label>Item name</label><input id="name" placeholder="What is it?"></div>`}
+    ${known ? `<h3>${esc(p.name)}</h3><div class="muted">${esc([p.category, p.subcategory].filter(Boolean).join(' · '))}${p.group ? ' · ' + esc(p.group) : ''}${p.price ? ' · ' + money(p.price) : ''}</div>`
+      : `<h3>${p ? esc(p.name) : 'New item'}</h3><span class="tag-new">${p ? 'Not in the product list · name from an earlier entry' : 'Not in the product list'}</span>
+         <div class="field"><label>Item name</label><input id="name" value="${p ? esc(p.name) : ''}" placeholder="What is it?" autocomplete="off"></div>
+         <div class="field"><label>Type (sets the discount rules)</label><div class="seg" id="grp">${groups.map(([g, l]) => `<button type="button" data-g="${g}" class="${p?.group === g ? 'on' : ''}">${l}</button>`).join('')}</div></div>`}
+    <div class="field"><label>Expiration date</label>${dateEntryHtml()}</div>
+    <div class="field"><label>Quantity</label>${stepper('qty', 1)}</div>
     ${r.batches.length ? `<div class="field"><label>Also on file: how many are left of each?</label>
       ${r.batches.map((b, bi) => `<div class="count-row" data-exp="${esc(b.expiry || '')}">
         <div><b>Expires ${esc(niceDate(b.expiry))}</b><small class="same-note">Same date as this delivery, will be replaced</small><small class="left-note">0 left = sold</small><small class="gone-note">Not found, will be marked sold</small></div>
         <span class="bstep count-ctl">${stepper(`b${bi}`, b.qty ?? '')}${notFoundBtn(`b${bi}`)}</span></div>`).join('')}</div>` : ''}
-    <div class="field"><label>Expiration date</label><input type="date" id="exp" min="${addDays(-30)}">
-      <div class="quick">${quick.map(([d, l]) => `<button type="button" data-d="${d}">+${l}</button>`).join('')}</div></div>
-    <div class="field"><label>Quantity</label>${stepper('qty', 1)}</div>
-    <div class="field"><label>Note (optional)</label><input id="note" placeholder="e.g. back stock, top shelf"></div>
+    <div class="field"><label>Note (optional)</label><input id="note" placeholder="e.g. back stock, top shelf" autocomplete="off"></div>
     <div class="row" style="display:flex;gap:10px;margin-top:20px">
       <button class="btn" id="skip" style="height:56px">Cancel</button>
       <button class="btn accent wide" id="save" style="flex:1">Save & scan next</button></div>`;
   wireSteppers(box);
   wireNotFound(box);
-  const markSame = () => {
-    const v = document.getElementById('exp').value;
+  box.querySelectorAll('#grp [data-g]').forEach((b) => b.onclick = () => { box.querySelectorAll('#grp [data-g]').forEach((x) => x.classList.toggle('on', x === b)); });
+  const getDate = wireDateEntry(box, (v) => {
     box.querySelectorAll('.count-row[data-exp]').forEach((row) => row.classList.toggle('same', !!v && row.dataset.exp === v));
-  };
-  document.getElementById('exp').addEventListener('input', markSame);
-  box.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => {
-    box.querySelectorAll('[data-d]').forEach((x) => x.classList.remove('on')); b.classList.add('on');
-    document.getElementById('exp').value = addDays(Number(b.dataset.d));
-    markSame();
   });
   document.getElementById('skip').onclick = reset;
-  document.getElementById('save').onclick = async (e) => {
-    const exp = document.getElementById('exp').value;
-    if (!exp) return toast('Pick the expiration date', true);
+  document.getElementById('save').onclick = () => {
+    const exp = getDate();
+    if (!exp) return toast('Enter the expiration date', true);
     if (exp < addDays(-30) || exp > addDays(3650)) return toast('That date looks wrong. Check the year.', true);
-    e.target.disabled = true;
-    try {
-      const counts = r.batches.map((b, bi) => ({ id: b.id, qty: document.getElementById(`b${bi}`).value }))
-        .filter((c, bi) => c.qty !== '' && r.batches[bi].expiry !== exp);
-      const res = await api('addItem', { barcode: code, expiry: exp, qty: document.getElementById('qty').value,
-        notes: document.getElementById('note').value, name: document.getElementById('name')?.value || '', counts });
-      const sold = counts.filter((c) => Number(c.qty) === 0).length;
-      toast('Saved ✓' + (res?.replaced ? ' · older entry with the same date replaced' : '') + (sold ? ` · ${sold} older date${sold === 1 ? '' : 's'} marked sold` : ''));
-      S.home = null; reset();
-    } catch (er) { toast(er.message, true); e.target.disabled = false; }
+    const name = known ? p.name : (document.getElementById('name').value || '').trim();
+    const group = known ? '' : box.querySelector('#grp .on')?.dataset.g || '';
+    if (!known && !name) return toast('Type the item name', true);
+    if (!known && !group) return toast('Pick Chilled, Chilled can freeze, or Dry', true);
+    const counts = r.batches.map((b, bi) => ({ id: b.id, qty: document.getElementById(`b${bi}`).value }))
+      .filter((c, bi) => c.qty !== '' && r.batches[bi].expiry !== exp && !String(c.id).startsWith('tmp'));
+    const qty = document.getElementById('qty').value;
+    const body = { barcode: code, expiry: exp, qty, notes: document.getElementById('note').value, name: known ? '' : name, group, counts };
+    const tmp = patchLocal(key, exp, counts, qty, name, group);
+    bgSave(body, name, key, tmp);
+    const sold = counts.filter((c) => Number(c.qty) === 0).length;
+    toast('Saved ✓ ' + name + (sold ? ` · ${sold} older date${sold === 1 ? '' : 's'} marked sold` : ''));
+    reset();
   };
   function reset() {
+    document.onkeydown = null;
     box.className = 'panel placeholder-panel'; box.innerHTML = 'Ready for the next barcode.';
     document.getElementById('bc').value = '';
     resumeScanning();
   }
 }
+
+// ---------- search ----------
+VIEWS.search = ({ q = '' } = {}) => {
+  render(`${topbar('Search', 'Items on file and the product list')}
+    <div class="search-box">${I.search}<input id="q" type="search" placeholder="Item name or barcode" autocomplete="off" autocorrect="off" spellcheck="false" value="${esc(q)}"></div>
+    <div class="list" id="res"></div>`);
+  const input = document.getElementById('q'), res = document.getElementById('res');
+  input.focus();
+  let items = null, t;
+  const kindOf = (it) => it.expired ? 'expired' : it.daysLeft === null ? 'nodate' : it.tier && it.discount < it.tier ? 'tier' : 'ok';
+  const draw = () => {
+    const raw = input.value.trim(), words = raw.toLowerCase().split(/\s+/).filter(Boolean), digits = raw.replace(/\D/g, '');
+    const isCode = digits.length >= 4 && digits.length === raw.replace(/\s/g, '').length;
+    stack[stack.length - 1].params = { q: raw };
+    if (raw.length < 2) { res.innerHTML = `<div class="empty" style="grid-column:1/-1"><h3>Find any item</h3><p>Type at least 2 letters of the name, or part of the barcode.</p></div>`; return; }
+    const match = (name, key) => isCode ? normKey(key).includes(normKey(digits) || digits) : words.every((w) => String(name).toLowerCase().includes(w));
+    const hits = (items || []).filter((it) => match(it.name, it.key || it.barcode)).slice(0, 40);
+    const onFile = new Set((items || []).map((it) => it.key));
+    const prods = [];
+    if (S.scan) for (const [k, p] of Object.entries(S.scan.p)) {
+      if (prods.length >= 20) break;
+      if (p[3] !== 'Z' && !onFile.has(k) && match(p[0], k)) prods.push([k, p]);
+    }
+    res.innerHTML = (items === null ? '<div class="skeleton"></div>' : '') +
+      hits.map((it, i) => itemCard(it, kindOf(it), it.tier, i)).join('') +
+      prods.map(([k, p], i) => `<article class="item prod-hit" style="animation-delay:${Math.min(i, 12) * 30}ms">
+        <div class="item-name">${esc(p[0])}</div><div class="item-meta">${esc([p[1], p[2]].filter(Boolean).join(' · ') || GCODE[p[3]])} · <b>No date on file</b></div>
+        <div class="actions"><button class="btn primary" style="background:var(--accent)" data-reg="${esc(k)}">Register date</button></div></article>`).join('') +
+      (items !== null && !hits.length && !prods.length ? `<div class="empty" style="grid-column:1/-1"><h3>Nothing found</h3><p>Check the spelling, or scan it under Register new date.</p></div>` : '');
+    res.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => {
+      const it = items.find((x) => x.id === b.dataset.id);
+      itemAction(b.dataset.act, it, it.tier, (removed) => {
+        if (removed) { items = items.filter((x) => x.id !== it.id); draw(); }
+        else api('list', { kind: 'all' }).then((l) => { items = l; draw(); }).catch(() => {});
+      });
+    });
+    res.querySelectorAll('[data-reg]').forEach((b) => b.onclick = () => go('scan', { code: b.dataset.reg }));
+  };
+  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(draw, 120); });
+  draw();
+  api('list', { kind: 'all' }).then((l) => { items = l; draw(); }).catch((e) => { items = []; toast(e.message, true); draw(); });
+  loadScanData().then(() => draw());
+};
 
 // ---------- admin (managers only) ----------
 const isManager = () => String(S.user?.role || '').toLowerCase() === 'manager';
