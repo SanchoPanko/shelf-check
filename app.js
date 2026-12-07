@@ -1,6 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '1.8'; // see CHANGELOG.md
-const MIN_SCRIPT = '1.8'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '1.9'; // see CHANGELOG.md
+const MIN_SCRIPT = '1.9'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
 const TIERS = [10, 20, 40, 50];
@@ -46,21 +46,83 @@ async function api(action, body = {}) {
   busy(true);
   try { return await apiCall(action, body); } finally { busy(false); }
 }
-async function apiCall(action, body) {
+const offlineError = () => { const e = new Error('No connection. Check the Wi-Fi and try again.'); e.offline = true; return e; };
+/** raw = true: used by the outbox; an expired session does not lock the app. */
+async function apiCall(action, body, raw = false) {
   const req = { action, token: S.token, ...body };
-  if (DEMO) return window.DemoAPI.call(action, req);
-  let res;
+  if (DEMO) { if (window.DEMO_OFFLINE) throw offlineError(); return window.DemoAPI.call(action, req); }
+  let res, out;
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
   try {
     // text/plain keeps this a "simple" request, so Apps Script needs no CORS preflight.
-    res = await fetch(CFG.apiUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req), redirect: 'follow' });
-  } catch (e) { throw new Error('No connection. Check the Wi-Fi and try again.'); }
-  const out = await res.json().catch(() => ({ ok: false, error: 'Unexpected reply from the server' }));
+    res = await fetch(CFG.apiUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req), redirect: 'follow', signal: ctl.signal });
+    out = await res.json().catch(() => null);
+  } catch (e) { throw offlineError(); } finally { clearTimeout(timer); }
+  if (!out) throw offlineError();
   if (!out.ok) {
-    if (out.auth) { lock('Your session ended. Enter your PIN again.'); }
-    throw new Error(out.error || 'Something went wrong');
+    if (out.auth && !raw) { lock('Your session ended. Enter your PIN again.'); }
+    const e = new Error(out.error || 'Something went wrong'); e.auth = !!out.auth; throw e;
   }
   return out.data;
 }
+
+// ---------- Outbox: every save waits on the iPad until the server has it ----------
+// Kept in the iPad's storage, so nothing is lost if the Wi-Fi drops or the app is closed.
+const OUTBOX_KEY = 'shelfcheck-outbox';
+let outbox = [];
+try { outbox = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); } catch (e) { outbox = []; }
+let lastOffline = false, flushing = false, retryTimer = null;
+function saveOutbox() { try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox)); } catch (e) {} paintOutbox(); }
+function queue(action, body, meta = {}) {
+  outbox.push({ rid: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), action, body, meta, token: S.token });
+  saveOutbox(); flush();
+}
+async function flush() {
+  if (flushing || !outbox.length) return;
+  flushing = true; clearTimeout(retryTimer);
+  try {
+    while (outbox.length) {
+      const e = outbox[0];
+      if (!e.token) { if (!S.token) break; e.token = S.token; }
+      try {
+        const res = await apiCall(e.action, { ...e.body, rid: e.rid, token: e.token }, true);
+        lastOffline = false; outbox.shift(); saveOutbox(); onSent(e, res);
+      } catch (err) {
+        if (err.offline) { lastOffline = true; retryTimer = setTimeout(flush, 15000); break; }
+        if (err.auth) {
+          // Session ran out before it was sent: send it with the current session, or wait for the next login.
+          if (S.token && S.token !== e.token) { e.token = S.token; saveOutbox(); continue; }
+          e.token = null; saveOutbox(); break;
+        }
+        outbox.shift(); saveOutbox(); onFailed(e, err);
+      }
+    }
+  } finally { flushing = false; paintOutbox(); }
+}
+function onSent(e, res) {
+  S.homeStale = true;
+  if (e.action === 'addItem') {
+    const b = S.scan?.b[e.meta.key]?.find((x) => x[0] === e.meta.tmp);
+    if (b && res?.id) { b[0] = res.id; storeScan(); }
+    if (res?.replaced) toast(`${e.meta.label}: older entry with the same date replaced`);
+  }
+}
+function onFailed(e, err) {
+  if (e.meta.id) { GONE.delete(e.meta.id); GONE.delete((e.meta.ck || '') + '|' + e.meta.id); }
+  Object.keys(LISTS).forEach((k) => delete LISTS[k]);
+  toast(`Not saved: ${e.meta.label || 'an item'}. ${err.message}`, true, 7000);
+  if (e.action === 'addItem') loadScanData(true);
+}
+function paintOutbox() {
+  let el = document.getElementById('outbox');
+  if (!el) { el = document.createElement('div'); el.id = 'outbox'; document.body.appendChild(el); }
+  const n = outbox.length;
+  el.className = n ? (lastOffline || !navigator.onLine ? 'show off' : 'show') : '';
+  el.textContent = !n ? '' : (lastOffline || !navigator.onLine) ? `No Wi-Fi · ${n} save${n === 1 ? '' : 's'} waiting, will send by itself` : `Sending ${n}…`;
+}
+window.addEventListener('online', () => { lastOffline = false; flush(); });
+window.addEventListener('offline', paintOutbox);
+setInterval(() => { if (outbox.length) flush(); }, 30000);
 
 let toastTimer;
 function toast(msg, err = false, ms = 2600) {
@@ -108,7 +170,7 @@ function resetIdle() {
 
 function lock(msg) {
   if (S.token && !DEMO) api('logout').catch(() => {});
-  S.token = null; S.user = null; S.scan = null; S.home = null; GONE.clear(); Object.keys(LISTS).forEach((k) => delete LISTS[k]); stack.length = 0; closeSheet(); stopCamera();
+  S.token = null; S.user = null; S.home = null; GONE.clear(); Object.keys(LISTS).forEach((k) => delete LISTS[k]); stack.length = 0; closeSheet(); stopCamera();
   VIEWS.login({ msg });
 }
 
@@ -144,7 +206,7 @@ VIEWS.login = ({ msg = '' } = {}) => {
     try {
       const r = await api('login', { pin });
       S.token = r.token; S.user = r.user; S.home = r.home || null; S.autoLock = r.autoLock || 5;
-      resetIdle(); stack.length = 0; go('home');
+      resetIdle(); stack.length = 0; go('home'); flush();
     } catch (e) {
       card.classList.remove('is-signing');
       dots.classList.remove('shake'); void dots.offsetWidth; dots.classList.add('shake');
@@ -196,7 +258,7 @@ VIEWS.home = async ({ refresh = false } = {}) => {
     refreshHome().then(() => {
       const ni = document.getElementById('notein');
       if (onView('home') && !(ni && (ni.value || document.activeElement === ni))) VIEWS.home();
-    }).catch((e) => toast(e.message, true));
+    }).catch((e) => toast(e.offline ? 'No Wi-Fi · showing the last numbers' : e.message, true));
     if (refresh) toast('Refreshing…');
   }
   if (!S.home) {
@@ -362,14 +424,12 @@ VIEWS.recount = async () => {
       const counts = g.entries.map((e, ei) => ({ id: e.id, qty: document.getElementById(`c${gi}_${ei}`).value }));
       if (counts.some((c) => c.qty === '')) return toast('Enter a count for every date, or tap Not found', true);
       b.disabled = true;
-      try {
-        const r = await api('count', { counts });
-        S.homeStale = true;
-        const sold = counts.filter((c) => Number(c.qty) === 0).length;
-        toast(sold === counts.length ? 'All dates marked sold' : sold ? `Saved · ${sold} date${sold === 1 ? '' : 's'} marked sold` : 'Counts saved');
-        b.closest('.item').classList.add('leaving');
-        setTimeout(() => { groups = groups.filter((x) => x !== g); draw(); }, 280);
-      } catch (e) { toast(e.message, true); b.disabled = false; }
+      queue('count', { counts }, { label: g.name });
+      S.homeStale = true;
+      const sold = counts.filter((c) => Number(c.qty) === 0).length;
+      toast(sold === counts.length ? 'All dates marked sold' : sold ? `Saved · ${sold} date${sold === 1 ? '' : 's'} marked sold` : 'Counts saved');
+      b.closest('.item').classList.add('leaving');
+      setTimeout(() => { groups = groups.filter((x) => x !== g); draw(); }, 280);
     });
   };
   draw();
@@ -457,10 +517,7 @@ function itemAction(act, it, tier, done, ck = '') {
     else if (extra && extra.units !== undefined && extra.units !== '') it.qty = Number(extra.units);
     S.homeStale = true;
     done(removes);
-    api('act', { id: it.id, type, ...extra }).then(() => { S.homeStale = true; }).catch((e) => {
-      GONE.delete(it.id); GONE.delete(ck + '|' + it.id); Object.keys(LISTS).forEach((k) => delete LISTS[k]);
-      toast(`Not saved: ${it.name}. ${e.message}`, true, 7000);
-    });
+    queue('act', { id: it.id, type, ...extra }, { label: it.name, id: it.id, ck });
   };
   const qtySheet = (title, sub, btnLabel, btnCls, type, msg, pct) => {
     const sh = openSheet(`<h3>${title}</h3><div class="muted">${esc(it.name)}</div>${sub || ''}
@@ -533,7 +590,7 @@ function beep() {
 
 VIEWS.scan = ({ code = '' } = {}) => {
   loadScanData();
-  render(`${topbar('Register new date', 'Scan a barcode or type it in', { right: `<span class="chip saving" id="saving" hidden><span></span></span>` })}
+  render(`${topbar('Register new date', 'Scan a barcode or type it in', {})}
     <div class="scan-grid">
       <div>
         <div class="camera" id="cam"><video id="video" playsinline muted></video><div class="frame"></div>
@@ -548,7 +605,7 @@ VIEWS.scan = ({ code = '' } = {}) => {
     if (v) found(v);
   };
   startCamera(!!code);
-  paintSaving();
+  paintOutbox();
   if (code) { document.getElementById('bc').value = code; loadScanData().then(() => found(code)); }
 };
 
@@ -593,11 +650,14 @@ const GCODE = { C: 'Chilled', F: 'Chilled (freezable)', D: 'Dry', Z: 'Frozen' };
 const GTOCODE = { Chilled: 'C', 'Chilled (freezable)': 'F', Dry: 'D', Frozen: 'Z' };
 const normKey = (c) => String(c || '').replace(/\D/g, '').replace(/^0+/, '');
 let scanLoad = null;
+const SCAN_KEY = 'shelfcheck-products';
+function storeScan() { try { localStorage.setItem(SCAN_KEY, JSON.stringify(S.scan)); } catch (e) {} }
 function loadScanData(force) {
+  if (!S.scan) { try { S.scan = JSON.parse(localStorage.getItem(SCAN_KEY) || 'null'); } catch (e) {} }
   if (!force && S.scan && Date.now() - S.scan.at < 10 * 60000) return Promise.resolve(S.scan);
   if (scanLoad) return scanLoad;
   // No progress bar: this runs quietly in the background.
-  scanLoad = apiCall('scanData', {}).then((d) => { if (S.token) S.scan = { ...d, at: Date.now() }; return S.scan; })
+  scanLoad = apiCall('scanData', {}).then((d) => { if (S.token) { S.scan = { ...d, at: Date.now() }; storeScan(); } return S.scan; })
     .catch(() => S.scan || null).finally(() => { scanLoad = null; });
   return scanLoad;
 }
@@ -620,26 +680,9 @@ function patchLocal(key, exp, counts, qty, name, group) {
   list.push([tmp, exp, Number(qty) || null, addDays(0)]);
   d.b[key] = list;
   if (!d.p[key] && name) d.u[key] = [name, GTOCODE[group] || 'D'];
+  storeScan();
   return tmp;
 }
-let savingCount = 0;
-function paintSaving() {
-  const el = document.getElementById('saving');
-  if (el) { el.hidden = !savingCount; el.querySelector('span').textContent = `Saving ${savingCount}…`; }
-}
-function bgSave(body, label, key, tmp) {
-  savingCount++; paintSaving();
-  api('addItem', body).then((res) => {
-    const b = S.scan?.b[key]?.find((x) => x[0] === tmp);
-    if (b && res?.id) b[0] = res.id;
-    if (res?.replaced) toast(`${label}: older entry with the same date replaced`);
-    S.homeStale = true; Object.keys(LISTS).forEach((k) => delete LISTS[k]);
-  }).catch((e) => {
-    toast(`Not saved: ${label}. ${e.message} Scan it again.`, true, 7000);
-    loadScanData(true);
-  }).finally(() => { savingCount--; paintSaving(); });
-}
-
 // ---------- date entry: keypad + calendar + quick buttons ----------
 const dateOrder = () => localStorage.getItem('dateOrder') || 'mdy';
 function parseTyped(d, order) {
@@ -762,7 +805,7 @@ async function found(code) {
     // Quantity is not asked here; the new date waits on the "Needs quantity" card.
     const body = { barcode: code, expiry: exp, notes: document.getElementById('note').value, name: known ? '' : name, group, counts: [] };
     const tmp = patchLocal(key, exp, [], '', name, group);
-    bgSave(body, name, key, tmp);
+    queue('addItem', body, { label: name, key, tmp });
     toast('Saved ✓ ' + name);
     reset();
   };
@@ -1004,3 +1047,4 @@ function userSheet(u) {
 
 // ---------- start ----------
 VIEWS.login({});
+paintOutbox();
