@@ -1,6 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '1.7'; // see CHANGELOG.md
-const MIN_SCRIPT = '1.7'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '1.8'; // see CHANGELOG.md
+const MIN_SCRIPT = '1.8'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
 const TIERS = [10, 20, 40, 50];
@@ -8,6 +8,8 @@ const app = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet-root');
 
 const S = { token: null, user: null, home: null, autoLock: 5, store: '' };
+const LISTS = {};          // last copy of each list, shown instantly while a fresh one loads
+const GONE = new Set();    // items closed on this iPad, hidden even if an older list still has them
 
 // ---------- helpers ----------
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -30,6 +32,7 @@ const I = {
   dots: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
   admin: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>',
   search: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  box: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5V8Z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg>',
   logo: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><path d="m8 12 2.5 2.5L15 9"/></svg>'
 };
 
@@ -105,7 +108,7 @@ function resetIdle() {
 
 function lock(msg) {
   if (S.token && !DEMO) api('logout').catch(() => {});
-  S.token = null; S.user = null; S.scan = null; stack.length = 0; closeSheet(); stopCamera();
+  S.token = null; S.user = null; S.scan = null; S.home = null; GONE.clear(); Object.keys(LISTS).forEach((k) => delete LISTS[k]); stack.length = 0; closeSheet(); stopCamera();
   VIEWS.login({ msg });
 }
 
@@ -168,15 +171,42 @@ VIEWS.login = ({ msg = '' } = {}) => {
   api('info').then((r) => { S.store = r.store; S.scriptVersion = r.version || '1.3 or older'; const el = document.getElementById('store'); if (el) el.textContent = r.store; showVersion(); }).catch(() => {});
 };
 
+// Home numbers: shown right away from memory, refreshed quietly in the background.
+let homeLoad = null;
+function refreshHome() {
+  if (!homeLoad) homeLoad = api('home').then((h) => { S.home = h; S.homeAt = Date.now(); S.homeStale = false; seedLists(); return h; })
+    .finally(() => { homeLoad = null; });
+  return homeLoad;
+}
+// After the home numbers load, fetch every list once in the background so opening any list is instant.
+function seedLists() {
+  apiCall('list', { kind: 'all' }).then((all) => {
+    const by = (f) => all.filter(f).sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999));
+    LISTS.expired = by((it) => it.expired);
+    LISTS.nodate = by((it) => it.daysLeft === null);
+    LISTS.noqty = by((it) => it.qty === null && !it.expired && it.daysLeft !== null);
+    TIERS.forEach((t) => { LISTS['tier' + t] = by((it) => !it.expired && it.tier === t && it.discount < it.tier); });
+  }).catch(() => {});
+}
+const homeIsOld = () => S.homeStale || !S.homeAt || Date.now() - S.homeAt > 30000;
+const onView = (v) => stack[stack.length - 1]?.view === v && !sheetRoot.innerHTML;
+
 VIEWS.home = async ({ refresh = false } = {}) => {
-  if (refresh || !S.home) {
-    if (!S.home) {
+  if (S.home && (refresh || homeIsOld())) {
+    refreshHome().then(() => {
+      const ni = document.getElementById('notein');
+      if (onView('home') && !(ni && (ni.value || document.activeElement === ni))) VIEWS.home();
+    }).catch((e) => toast(e.message, true));
+    if (refresh) toast('Refreshing…');
+  }
+  if (!S.home) {
+    {
       render(`${topbar(`Hi, ${esc(S.user.name.split(' ')[0])}`, 'Loading your shelf…', { back: false })}
         <div class="home-grid"><div class="tiles"><div class="skeleton" style="grid-column:span 2;height:220px"></div>
         <div class="skeleton" style="height:190px"></div><div class="skeleton" style="height:190px"></div></div>
         <aside><div class="skeleton" style="height:260px"></div></aside></div>`);
     }
-    try { S.home = await api('home'); } catch (e) { return toast(e.message, true); }
+    try { await refreshHome(); } catch (e) { return toast(e.message, true); }
     if (stack[stack.length - 1]?.view !== 'home') return;
   }
   const h = S.home, first = S.user.name.split(' ')[0];
@@ -218,6 +248,10 @@ VIEWS.home = async ({ refresh = false } = {}) => {
           <span class="ico">${I.layers}</span>
           <span class="txt"><b>Count on hand</b><small>Items with more than one date</small></span>
           <span class="count">${h.recount}</span></button>` : ''}
+        ${h.noqty ? `<button class="side-card noqty" data-go="list" data-params='{"kind":"noqty"}'>
+          <span class="ico">${I.box}</span>
+          <span class="txt"><b>Needs quantity</b><small>New dates that haven't been counted</small></span>
+          <span class="count">${h.noqty}</span></button>` : ''}
       </aside>
     </div>`);
   renderNotes(h.notes);
@@ -248,7 +282,8 @@ function renderNotes(notes) {
 }
 
 VIEWS.discount = async () => {
-  try { S.home = await api('home'); } catch (e) { toast(e.message, true); }
+  if (!S.home) { try { await refreshHome(); } catch (e) { return toast(e.message, true); } }
+  else if (homeIsOld()) refreshHome().then(() => { if (onView('discount')) VIEWS.discount(); }).catch(() => {});
   const h = S.home;
   const labels = { 10: 'First markdown', 20: 'Getting close', 40: 'Almost out of date', 50: 'Last chance' };
   render(`${topbar('Items to discount', `${h.needsDiscount} item${h.needsDiscount === 1 ? '' : 's'} waiting`)}
@@ -261,20 +296,24 @@ VIEWS.discount = async () => {
 };
 
 VIEWS.list = async ({ kind, tier }) => {
-  const title = kind === 'tier' ? `Discount ${tier}%` : kind === 'expired' ? 'Freeze / Dispose today' : 'Dates to fix';
-  const cls = kind === 'tier' ? `t${tier}` : kind === 'expired' ? 'tfd' : 't20';
-  render(`${topbar(title, 'Loading…')}<div class="list ${cls}">${'<div class="skeleton"></div>'.repeat(4)}</div>`);
-  let items;
-  try { items = await api('list', { kind, tier }); } catch (e) { return toast(e.message, true); }
+  const title = kind === 'tier' ? `Discount ${tier}%` : kind === 'expired' ? 'Freeze / Dispose today' : kind === 'noqty' ? 'Needs quantity' : 'Dates to fix';
+  const cls = kind === 'tier' ? `t${tier}` : kind === 'expired' ? 'tfd' : kind === 'noqty' ? 'tq' : 't20';
+  const ck = kind + (tier || '');
+  const cached = LISTS[ck];
+  render(`${topbar(title, cached ? '' : 'Loading…')}<div class="list ${cls}">${cached ? '' : '<div class="skeleton"></div>'.repeat(4)}</div>`);
+  let items = cached ? cached.filter((x) => !GONE.has(x.id) && !GONE.has(ck + '|' + x.id)) : null;
   const sub = document.querySelector('.topbar .sub');
   const draw = () => {
-    if (sub) sub.textContent = `${items.length} item${items.length === 1 ? '' : 's'} · most urgent first`;
+    LISTS[ck] = items;
+    if (sub) sub.textContent = kind === 'noqty' ? `${items.length} item${items.length === 1 ? '' : 's'} · count them when you pass by` : `${items.length} item${items.length === 1 ? '' : 's'} · most urgent first`;
     const list = app.querySelector('.list');
+    if (!list) return;
     if (!items.length) {
-      list.outerHTML = `<div class="empty"><div class="big">✓</div><h3>All done here</h3><p>Nothing in this list right now. Nice work.</p></div>`;
+      list.innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="big">✓</div><h3>All done here</h3><p>Nothing in this list right now. Nice work.</p></div>`;
       return;
     }
     list.innerHTML = items.map((it, i) => itemCard(it, kind, tier, i)).join('');
+    wireSteppers(list);
     list.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => {
       const it = items.find((x) => x.id === b.dataset.id);
       itemAction(b.dataset.act, it, tier, (removed) => {
@@ -282,10 +321,16 @@ VIEWS.list = async ({ kind, tier }) => {
           const card = b.closest('.item'); card.classList.add('leaving');
           setTimeout(() => { items = items.filter((x) => x.id !== it.id); draw(); }, 280);
         }
-      });
+      }, ck);
     });
   };
-  draw();
+  if (items) draw();
+  try {
+    const fresh = await api('list', { kind, tier });
+    if (stack[stack.length - 1]?.view !== 'list' || stack[stack.length - 1]?.params?.kind !== kind || stack[stack.length - 1]?.params?.tier !== tier) { LISTS[ck] = fresh; return; }
+    items = fresh.filter((x) => !GONE.has(x.id) && !GONE.has(ck + '|' + x.id));
+    if (!sheetRoot.innerHTML) draw(); else LISTS[ck] = items;
+  } catch (e) { toast(e.message, true); if (!items) { items = []; draw(); } }
 };
 
 VIEWS.recount = async () => {
@@ -319,7 +364,7 @@ VIEWS.recount = async () => {
       b.disabled = true;
       try {
         const r = await api('count', { counts });
-        if (r?.home) S.home = r.home;
+        S.homeStale = true;
         const sold = counts.filter((c) => Number(c.qty) === 0).length;
         toast(sold === counts.length ? 'All dates marked sold' : sold ? `Saved · ${sold} date${sold === 1 ? '' : 's'} marked sold` : 'Counts saved');
         b.closest('.item').classList.add('leaving');
@@ -342,6 +387,8 @@ function itemCard(it, kind, tier, i) {
          <button class="btn danger" data-act="dispose" data-id="${esc(it.id)}">Dispose</button>`
       : kind === 'ok'
         ? `<button class="btn" data-act="sold" data-id="${esc(it.id)}">Sold out</button>`
+      : kind === 'noqty'
+        ? `<div class="qty-line">${stepper('q_' + esc(it.id), 1)}<button class="btn primary" style="background:var(--accent)" data-act="setqty" data-id="${esc(it.id)}">Save</button></div>`
         : `<button class="btn primary" style="background:var(--accent)" data-act="redate" data-id="${esc(it.id)}">Set date</button>`;
   return `<article class="item" style="animation-delay:${Math.min(i, 12) * 30}ms">
     <div class="item-top">
@@ -402,17 +449,22 @@ function wireSteppers(root) {
   });
 }
 
-function itemAction(act, it, tier, done) {
-  const run = async (type, extra, okMsg, removes) => {
-    try {
-      const r = await api('act', { id: it.id, type, ...extra });
-      if (r && r.home) S.home = r.home;
-      closeSheet(); toast(okMsg); done(removes);
-    } catch (e) { toast(e.message, true); }
+function itemAction(act, it, tier, done, ck = '') {
+  // The screen updates right away; the save runs in the background.
+  const run = (type, extra, okMsg, removes) => {
+    closeSheet(); toast(okMsg);
+    if (removes) GONE.add(['sold', 'freeze', 'dispose', 'remove'].includes(type) ? it.id : ck + '|' + it.id);
+    else if (extra && extra.units !== undefined && extra.units !== '') it.qty = Number(extra.units);
+    S.homeStale = true;
+    done(removes);
+    api('act', { id: it.id, type, ...extra }).then(() => { S.homeStale = true; }).catch((e) => {
+      GONE.delete(it.id); GONE.delete(ck + '|' + it.id); Object.keys(LISTS).forEach((k) => delete LISTS[k]);
+      toast(`Not saved: ${it.name}. ${e.message}`, true, 7000);
+    });
   };
   const qtySheet = (title, sub, btnLabel, btnCls, type, msg, pct) => {
     const sh = openSheet(`<h3>${title}</h3><div class="muted">${esc(it.name)}</div>${sub || ''}
-      <div class="field"><label>How many units</label>${stepper('units', it.qty)}</div>
+      <div class="field"><label>How many units</label>${stepper('units', it.qty ?? 1)}</div>
       <div class="row"><button class="btn" id="cancel">Cancel</button><button class="btn ${btnCls}" id="ok">${btnLabel}</button></div>`);
     wireSteppers(sh);
     sh.querySelector('#cancel').onclick = closeSheet;
@@ -430,6 +482,11 @@ function itemAction(act, it, tier, done) {
     };
   };
 
+  if (act === 'setqty') {
+    const q = document.getElementById('q_' + it.id)?.value;
+    if (q === '' || q == null) return toast('Enter how many', true);
+    return run('check', { units: q }, Number(q) === 0 ? 'Marked sold' : `Quantity saved · ${q}`, true);
+  }
   if (act === 'discount') qtySheet(`Discounted ${tier}%`, it.price ? `<div class="muted">New price ${money(it.price * (1 - tier / 100))}</div>` : '', `Done · ${tier}%`, 'accent', 'discount', `Marked ${tier}% off`, tier);
   else if (act === 'sold') run('sold', {}, 'Marked sold out', true);
   else if (act === 'freeze') qtySheet('Freeze', '', 'Freeze', 'accent', 'freeze', 'Moved to freezer', null);
@@ -443,11 +500,11 @@ function itemAction(act, it, tier, done) {
       <div class="row"><button class="btn" id="freeze">Freeze</button><button class="btn danger" id="dispose">Dispose</button></div>
       <div class="row"><button class="btn" id="remove">Remove (entered by mistake)</button></div>`);
     wireSteppers(sh);
-    sh.querySelector('#check').onclick = () => run('check', { units: sh.querySelector('#units').value }, 'Count saved', false);
+    sh.querySelector('#check').onclick = () => run('check', { units: sh.querySelector('#units').value }, 'Count saved', ck === 'noqty');
     sh.querySelector('#redate').onclick = dateSheet;
     sh.querySelector('#sold').onclick = () => run('sold', {}, 'Marked sold out', true);
-    sh.querySelector('#freeze').onclick = () => itemAction('freeze', it, tier, done);
-    sh.querySelector('#dispose').onclick = () => itemAction('dispose', it, tier, done);
+    sh.querySelector('#freeze').onclick = () => itemAction('freeze', it, tier, done, ck);
+    sh.querySelector('#dispose').onclick = () => itemAction('dispose', it, tier, done, ck);
     sh.querySelector('#remove').onclick = () => run('remove', {}, 'Removed', true);
   }
 }
@@ -576,7 +633,7 @@ function bgSave(body, label, key, tmp) {
     const b = S.scan?.b[key]?.find((x) => x[0] === tmp);
     if (b && res?.id) b[0] = res.id;
     if (res?.replaced) toast(`${label}: older entry with the same date replaced`);
-    S.home = null;
+    S.homeStale = true; Object.keys(LISTS).forEach((k) => delete LISTS[k]);
   }).catch((e) => {
     toast(`Not saved: ${label}. ${e.message} Scan it again.`, true, 7000);
     loadScanData(true);
@@ -687,21 +744,12 @@ async function found(code) {
          <div class="field"><label>Item name</label><input id="name" value="${p ? esc(p.name) : ''}" placeholder="What is it?" autocomplete="off"></div>
          <div class="field"><label>Type (sets the discount rules)</label><div class="seg" id="grp">${groups.map(([g, l]) => `<button type="button" data-g="${g}" class="${p?.group === g ? 'on' : ''}">${l}</button>`).join('')}</div></div>`}
     <div class="field"><label>Expiration date</label>${dateEntryHtml()}</div>
-    <div class="field"><label>Quantity</label>${stepper('qty', 1)}</div>
-    ${r.batches.length ? `<div class="field"><label>Also on file: how many are left of each?</label>
-      ${r.batches.map((b, bi) => `<div class="count-row" data-exp="${esc(b.expiry || '')}">
-        <div><b>Expires ${esc(niceDate(b.expiry))}</b><small class="same-note">Same date as this delivery, will be replaced</small><small class="left-note">0 left = sold</small><small class="gone-note">Not found, will be marked sold</small></div>
-        <span class="bstep count-ctl">${stepper(`b${bi}`, b.qty ?? '')}${notFoundBtn(`b${bi}`)}</span></div>`).join('')}</div>` : ''}
     <div class="field"><label>Note (optional)</label><input id="note" placeholder="e.g. back stock, top shelf" autocomplete="off"></div>
     <div class="row" style="display:flex;gap:10px;margin-top:20px">
       <button class="btn" id="skip" style="height:56px">Cancel</button>
       <button class="btn accent wide" id="save" style="flex:1">Save & scan next</button></div>`;
-  wireSteppers(box);
-  wireNotFound(box);
   box.querySelectorAll('#grp [data-g]').forEach((b) => b.onclick = () => { box.querySelectorAll('#grp [data-g]').forEach((x) => x.classList.toggle('on', x === b)); });
-  const getDate = wireDateEntry(box, (v) => {
-    box.querySelectorAll('.count-row[data-exp]').forEach((row) => row.classList.toggle('same', !!v && row.dataset.exp === v));
-  });
+  const getDate = wireDateEntry(box, () => {});
   document.getElementById('skip').onclick = reset;
   document.getElementById('save').onclick = () => {
     const exp = getDate();
@@ -711,14 +759,11 @@ async function found(code) {
     const group = known ? '' : box.querySelector('#grp .on')?.dataset.g || '';
     if (!known && !name) return toast('Type the item name', true);
     if (!known && !group) return toast('Pick Chilled, Chilled can freeze, or Dry', true);
-    const counts = r.batches.map((b, bi) => ({ id: b.id, qty: document.getElementById(`b${bi}`).value }))
-      .filter((c, bi) => c.qty !== '' && r.batches[bi].expiry !== exp && !String(c.id).startsWith('tmp'));
-    const qty = document.getElementById('qty').value;
-    const body = { barcode: code, expiry: exp, qty, notes: document.getElementById('note').value, name: known ? '' : name, group, counts };
-    const tmp = patchLocal(key, exp, counts, qty, name, group);
+    // Quantity is not asked here; the new date waits on the "Needs quantity" card.
+    const body = { barcode: code, expiry: exp, notes: document.getElementById('note').value, name: known ? '' : name, group, counts: [] };
+    const tmp = patchLocal(key, exp, [], '', name, group);
     bgSave(body, name, key, tmp);
-    const sold = counts.filter((c) => Number(c.qty) === 0).length;
-    toast('Saved ✓ ' + name + (sold ? ` · ${sold} older date${sold === 1 ? '' : 's'} marked sold` : ''));
+    toast('Saved ✓ ' + name);
     reset();
   };
   function reset() {
@@ -901,13 +946,13 @@ const ADMIN = {
         for (let i = 0; i < n; i++) out[g].steps.push({ pct: Number(document.getElementById(`p${gi}_${i}`).value), days: Number(document.getElementById(`r${gi}_${i}`).value) || 0 });
       });
       e.target.disabled = true;
-      try { await api('adminSaveTiers', { tiers: out }); toast('Discount rules saved'); S.home = null; } catch (er) { toast(er.message, true); }
+      try { await api('adminSaveTiers', { tiers: out }); toast('Discount rules saved'); S.home = null; Object.keys(LISTS).forEach((k) => delete LISTS[k]); } catch (er) { toast(er.message, true); }
       e.target.disabled = false;
     };
     document.getElementById('savefz').onclick = async (e) => {
       const pick = (sel) => [...body().querySelectorAll(sel + ' button.on')].map((b) => b.dataset.k);
       e.target.disabled = true;
-      try { await api('adminSaveFreezable', { newSubs: pick('#fz-new'), oldSubs: pick('#fz-old') }); toast('Freezable items saved'); S.home = null; } catch (er) { toast(er.message, true); }
+      try { await api('adminSaveFreezable', { newSubs: pick('#fz-new'), oldSubs: pick('#fz-old') }); toast('Freezable items saved'); S.home = null; Object.keys(LISTS).forEach((k) => delete LISTS[k]); } catch (er) { toast(er.message, true); }
       e.target.disabled = false;
     };
   },

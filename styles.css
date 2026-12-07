@@ -337,3 +337,11 @@ html, body, button, a, input, label, textarea { touch-action: manipulation; }
 .dkeys button.ghost { font-size: 15px; color: var(--ink-2); }
 .field .seg { flex-wrap: wrap; }
 .chip[hidden] { display: none; }
+
+/* v1.8 — Needs quantity */
+.side-card.noqty .ico { background: #fef3c7; color: #b45309; }
+.side-card.noqty .count { color: #b45309; }
+.qty-line { display: flex; align-items: center; gap: 10px; flex: 1; }
+.qty-line .stepper input { width: 64px; height: 46px; }
+.qty-line .stepper button { width: 46px; height: 46px; }
+.qty-line .btn { flex: 1; }
