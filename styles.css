@@ -271,3 +271,15 @@ body.busy::before { opacity: 1; animation: progress 1.6s ease-in-out infinite; }
 
 .version { margin-top: 18px; font-size: 12px; color: var(--ink-3); }
 .version.warn { color: var(--t50); font-weight: 600; }
+
+/* ---------- Count on hand ---------- */
+.tile.recount .ico { background: #e8f0fe; color: #2563eb; }
+.tile.recount .count { color: #2563eb; }
+.count-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.count-row small { display: block; color: var(--ink-2); font-size: 13px; margin-top: 2px; }
+.count-row .stepper input { width: 64px; height: 46px; }
+.count-row .stepper button { width: 46px; height: 46px; }
+.recount-card .count-row:first-of-type { margin-top: 6px; }
+.count-row .same-note { display: none; color: var(--t20); font-weight: 600; }
+.count-row.same .same-note { display: block; }
+.count-row.same .left-note, .count-row.same .bstep { display: none; }

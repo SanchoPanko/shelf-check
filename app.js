@@ -1,5 +1,5 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '1.4'; // see CHANGELOG.md
+const APP_VERSION = '1.5'; // see CHANGELOG.md
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
 const TIERS = [10, 20, 40, 50];
@@ -21,6 +21,7 @@ const I = {
   tag: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>',
   scan: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>',
   snow: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M4.9 4.9l14.2 14.2M2 12h20M4.9 19.1 19.1 4.9"/></svg>',
+  layers: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>',
   cal: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
   back: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>',
   lock: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="11" width="16" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
@@ -200,6 +201,9 @@ VIEWS.home = async ({ refresh = false } = {}) => {
           <span class="ico">${I.snow}</span><span class="count">${h.expired}</span>
           <h2>Freeze / Dispose today</h2><p>Past their date</p>
         </button>
+        ${h.recount ? `<button class="tile recount big" data-go="recount" style="min-height:150px">
+          <span class="ico">${I.layers}</span><span class="count">${h.recount}</span>
+          <h2>Count on hand</h2><p>Same item on file with different dates. Count how many are left of each.</p></button>` : ''}
         ${h.nodate ? `<button class="tile nodate big" data-go="list" data-params='{"kind":"nodate"}' style="min-height:150px">
           <span class="ico">${I.cal}</span><span class="count">${h.nodate}</span>
           <h2>Dates to fix</h2><p>Items with a missing or unreadable expiration date</p></button>` : ''}
@@ -274,6 +278,40 @@ VIEWS.list = async ({ kind, tier }) => {
           setTimeout(() => { items = items.filter((x) => x.id !== it.id); draw(); }, 280);
         }
       });
+    });
+  };
+  draw();
+};
+
+VIEWS.recount = async () => {
+  render(`${topbar('Count on hand', 'Loading…')}<div class="list">${'<div class="skeleton"></div>'.repeat(3)}</div>`);
+  let groups;
+  try { groups = await api('list', { kind: 'recount' }); } catch (e) { return toast(e.message, true); }
+  const sub = document.querySelector('.topbar .sub');
+  const draw = () => {
+    if (sub) sub.textContent = `${groups.length} item${groups.length === 1 ? '' : 's'} with more than one date · 0 left = sold`;
+    const list = app.querySelector('.list');
+    if (!groups.length) { list.outerHTML = `<div class="empty"><div class="big">✓</div><h3>All counted</h3><p>No items with more than one date need counting.</p></div>`; return; }
+    list.innerHTML = groups.map((g, gi) => `<article class="item recount-card" data-g="${gi}">
+      <div class="item-name">${esc(g.name)}</div><div class="item-meta">${esc(g.category || g.group)} · ${g.entries.length} dates on file</div>
+      ${g.entries.map((e, ei) => { const [n, u] = daysLabel(e.daysLeft); return `<div class="count-row">
+        <div><b>${esc(niceDate(e.expiry))}</b><small>${n} ${u}${e.received ? ' · received ' + esc(niceDate(e.received)) : ''}</small></div>
+        ${stepper(`c${gi}_${ei}`, e.qty ?? '')}</div>`; }).join('')}
+      <div class="actions"><button class="btn primary" style="background:var(--accent)" data-save="${gi}">Save counts</button></div></article>`).join('');
+    wireSteppers(list);
+    list.querySelectorAll('[data-save]').forEach((b) => b.onclick = async () => {
+      const gi = Number(b.dataset.save), g = groups[gi];
+      const counts = g.entries.map((e, ei) => ({ id: e.id, qty: document.getElementById(`c${gi}_${ei}`).value }));
+      if (counts.some((c) => c.qty === '')) return toast('Enter a count for every date (0 if none left)', true);
+      b.disabled = true;
+      try {
+        const r = await api('count', { counts });
+        if (r?.home) S.home = r.home;
+        const sold = counts.filter((c) => Number(c.qty) === 0).length;
+        toast(sold ? `Saved · ${sold} date${sold === 1 ? '' : 's'} marked sold` : 'Counts saved');
+        b.closest('.item').classList.add('leaving');
+        setTimeout(() => { groups = groups.filter((x) => x !== g); draw(); }, 280);
+      } catch (e) { toast(e.message, true); b.disabled = false; }
     });
   };
   draw();
@@ -469,7 +507,10 @@ async function found(code) {
     ${p ? `<h3>${esc(p.name)}</h3><div class="muted">${esc([p.category, p.subcategory].filter(Boolean).join(' · '))}${p.group ? ' · ' + esc(p.group) : ''}${p.price ? ' · ' + money(p.price) : ''}</div>`
         : `<h3>New item</h3><span class="tag-new">Not in the product list</span>
            <div class="field"><label>Item name</label><input id="name" placeholder="What is it?"></div>`}
-    ${r.batches.length ? `<div class="field"><label>Already tracking</label>${r.batches.map((b) => `<div class="batch"><span>Expires ${esc(niceDate(b.expiry))}</span><span>${b.qty != null ? 'Qty ' + b.qty : ''}</span></div>`).join('')}</div>` : ''}
+    ${r.batches.length ? `<div class="field"><label>Also on file: how many are left of each?</label>
+      ${r.batches.map((b, bi) => `<div class="count-row" data-exp="${esc(b.expiry || '')}">
+        <div><b>Expires ${esc(niceDate(b.expiry))}</b><small class="same-note">Same date as this delivery, will be replaced</small><small class="left-note">0 left = sold</small></div>
+        <span class="bstep">${stepper(`b${bi}`, b.qty ?? '')}</span></div>`).join('')}</div>` : ''}
     <div class="field"><label>Expiration date</label><input type="date" id="exp" min="${addDays(-30)}">
       <div class="quick">${quick.map(([d, l]) => `<button type="button" data-d="${d}">+${l}</button>`).join('')}</div></div>
     <div class="field"><label>Quantity</label>${stepper('qty', 1)}</div>
@@ -478,9 +519,15 @@ async function found(code) {
       <button class="btn" id="skip" style="height:56px">Cancel</button>
       <button class="btn accent wide" id="save" style="flex:1">Save & scan next</button></div>`;
   wireSteppers(box);
+  const markSame = () => {
+    const v = document.getElementById('exp').value;
+    box.querySelectorAll('.count-row[data-exp]').forEach((row) => row.classList.toggle('same', !!v && row.dataset.exp === v));
+  };
+  document.getElementById('exp').addEventListener('input', markSame);
   box.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => {
     box.querySelectorAll('[data-d]').forEach((x) => x.classList.remove('on')); b.classList.add('on');
     document.getElementById('exp').value = addDays(Number(b.dataset.d));
+    markSame();
   });
   document.getElementById('skip').onclick = reset;
   document.getElementById('save').onclick = async (e) => {
@@ -489,9 +536,13 @@ async function found(code) {
     if (exp < addDays(-30) || exp > addDays(3650)) return toast('That date looks wrong. Check the year.', true);
     e.target.disabled = true;
     try {
-      await api('addItem', { barcode: code, expiry: exp, qty: document.getElementById('qty').value,
-        notes: document.getElementById('note').value, name: document.getElementById('name')?.value || '' });
-      toast('Saved ✓'); S.home = null; reset();
+      const counts = r.batches.map((b, bi) => ({ id: b.id, qty: document.getElementById(`b${bi}`).value }))
+        .filter((c, bi) => c.qty !== '' && r.batches[bi].expiry !== exp);
+      const res = await api('addItem', { barcode: code, expiry: exp, qty: document.getElementById('qty').value,
+        notes: document.getElementById('note').value, name: document.getElementById('name')?.value || '', counts });
+      const sold = counts.filter((c) => Number(c.qty) === 0).length;
+      toast('Saved ✓' + (res?.replaced ? ' · older entry with the same date replaced' : '') + (sold ? ` · ${sold} older date${sold === 1 ? '' : 's'} marked sold` : ''));
+      S.home = null; reset();
     } catch (er) { toast(er.message, true); e.target.disabled = false; }
   };
   function reset() {

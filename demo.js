@@ -33,7 +33,7 @@
     mk('34500151191', 4, 3), mk('894700010267', 2, 6), mk('46100400272', 1, 2), mk('70470003016', 0, 2),
     mk('16000374201', 25, 4), mk('30000650707', 12, 3), mk('39000045049', 5, 5), mk('28400090858', 1, 3),
     mk('41196910759', 20, 6, 10), mk('46100001073', -2, 1, 50), mk('13800100184', -1, 2), mk('894700010120', 45, 8),
-    mk('44500976502', 3, 2, 10), mk('72250037129', null, 4)
+    mk('44500976502', 3, 2, 10), mk('72250037129', null, 4), mk('894700010267', 9, 12), mk('16000374201', 60, 6)
   ];
   let notes = [
     { id: 'n1', text: 'Check the yogurt fridge first, delivery came in late.', from: 'Manager', created: todayIso() },
@@ -49,8 +49,18 @@
       if (dl <= tiers[g].fd) expired = true;
       tiers[g].steps.forEach(([pct, d]) => { if (dl <= d && pct > tier) tier = pct; });
     }
-    return { ...it, name: p[0], category: p[1], subcategory: p[2], group: g, price: p[4], daysLeft: dl, tier, expired, lastChecked: '', checkedBy: '' };
+    return { ...it, received: it.received || addDays(-7), name: p[0], category: p[1], subcategory: p[2], group: g, price: p[4], daysLeft: dl, tier, expired, lastChecked: '', checkedBy: '' };
   }
+  const recountGroups = () => {
+    const by = {};
+    active().forEach((it) => { if (it.expiry) (by[it.key] = by[it.key] || []).push(it); });
+    return Object.values(by).filter((l) => new Set(l.map((x) => x.expiry)).size > 1 && l.some((x) => !x.counted))
+      .map((l) => ({ key: l[0].key, name: l[0].name, category: l[0].category, group: l[0].group, entries: l.sort((a, b) => (a.expiry < b.expiry ? -1 : 1)) }));
+  };
+  const applyCounts = (counts) => (counts || []).forEach((c) => {
+    const it = items.find((x) => x.id === c.id); if (!it || c.qty === '') return;
+    it.qty = Number(c.qty); it.counted = true; checked.add(it.id); if (it.qty === 0) it.status = 'Sold';
+  });
   const active = () => items.filter((i) => i.status === 'Active').map(enrich).filter((i) => i.group !== 'Frozen');
   function home(user) {
     const t = { 10: 0, 20: 0, 40: 0, 50: 0 }; let expired = 0, nodate = 0;
@@ -59,7 +69,7 @@
       else if (it.expired) expired++;
       else if (it.tier && it.discount < it.tier) t[it.tier]++;
     });
-    return { tiers: t, needsDiscount: t[10] + t[20] + t[40] + t[50], expired, nodate, tracked: active().length, checkedToday: checked.size, notes, store: 'Demo Store' };
+    return { tiers: t, needsDiscount: t[10] + t[20] + t[40] + t[50], expired, nodate, recount: recountGroups().length, tracked: active().length, checkedToday: checked.size, notes, store: 'Demo Store' };
   }
   const wait = (v) => new Promise((r) => setTimeout(() => r(v), 250));
   let users = [
@@ -84,7 +94,7 @@
     async call(action, req) {
       const user = { name: 'Demo User', role: 'Manager' };
       switch (action) {
-        case 'info': return wait({ store: 'Demo Store', version: '1.4' });
+        case 'info': return wait({ store: 'Demo Store', version: '1.5' });
         case 'login':
           if (String(req.pin) !== '1234') { await wait(); throw new Error('PIN not recognized (demo PIN is 1234)'); }
           return wait({ token: 'demo', user, autoLock: 5, home: home(user) });
@@ -94,8 +104,10 @@
           const out = active().filter((it) =>
             req.kind === 'expired' ? it.expired :
             req.kind === 'nodate' ? it.daysLeft === null :
+            req.kind === 'recount' ? false :
             !it.expired && it.tier === Number(req.tier) && it.discount < it.tier);
           out.sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999));
+          if (req.kind === 'recount') return wait(recountGroups());
           return wait(out);
         }
         case 'lookup': {
@@ -110,9 +122,11 @@
           const key = String(req.barcode).replace(/\D/g, '').replace(/^0+/, '');
           if (!products[key] && !req.name) throw new Error('This barcode is not in Products. Type the item name.');
           if (!products[key]) products[key] = [req.name, '', '', 'Dry', 0, 0];
-          const it = { id: 'D' + n++, key, barcode: req.barcode, expiry: req.expiry, qty: Number(req.qty) || null, discount: 0, status: 'Active', notes: req.notes || '' };
-          items.push(it); checked.add(it.id);
-          return wait({ id: it.id });
+          const it = { id: 'D' + n++, key, barcode: req.barcode, expiry: req.expiry, qty: Number(req.qty) || null, discount: 0, status: 'Active', notes: req.notes || '', counted: true, received: addDays(0) };
+          let replaced = 0;
+          items.forEach((x) => { if (x.status === 'Active' && x.key === key && x.expiry === req.expiry) { x.status = 'Sold'; replaced++; } });
+          items.push(it); checked.add(it.id); applyCounts(req.counts);
+          return wait({ id: it.id, replaced });
         }
         case 'act': {
           const it = items.find((i) => i.id === req.id);
@@ -124,6 +138,7 @@
           else it.status = { sold: 'Sold', freeze: 'Frozen', dispose: 'Disposed', remove: 'Removed' }[req.type];
           return wait({ home: home(user) });
         }
+        case 'count': applyCounts(req.counts); return wait({ home: home(user) });
         case 'addNote':
           notes = [{ id: 'n' + Date.now(), text: req.text, from: user.name, created: todayIso() }, ...notes];
           return wait(notes);
