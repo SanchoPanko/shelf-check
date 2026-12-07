@@ -283,3 +283,27 @@ body.busy::before { opacity: 1; animation: progress 1.6s ease-in-out infinite; }
 .count-row .same-note { display: none; color: var(--t20); font-weight: 600; }
 .count-row.same .same-note { display: block; }
 .count-row.same .left-note, .count-row.same .bstep { display: none; }
+
+/* v1.6 — Count on hand card in the side column, Not found buttons */
+.side-card { margin-top: 12px; width: 100%; display: flex; align-items: center; gap: 12px; text-align: left; background: var(--card); border: 0; border-radius: 18px; box-shadow: var(--shadow); padding: 14px 16px; cursor: pointer; font: inherit; color: inherit; transition: transform .15s; }
+.side-card:active { transform: scale(.98); }
+.side-card .ico { flex: none; width: 42px; height: 42px; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: #e8f0fe; color: #2563eb; }
+.side-card .ico svg { display: block; width: 22px; height: 22px; }
+.side-card .txt { flex: 1; min-width: 0; }
+.side-card .txt b { display: block; font-size: 15px; }
+.side-card .txt small { display: block; color: var(--ink-2); font-size: 13px; margin-top: 2px; }
+.side-card .count { flex: none; font-size: 26px; font-weight: 700; letter-spacing: -.03em; color: #2563eb; }
+.count-ctl { display: flex; align-items: center; gap: 8px; }
+.nf-btn { height: 46px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--ink-2); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.count-row .gone-note { display: none; color: #dc2626; font-weight: 600; }
+.count-row.gone .gone-note { display: block; }
+.count-row.gone .left-note { display: none; }
+.count-row.gone > div:first-child b { text-decoration: line-through; color: var(--ink-3); }
+.count-row.gone .stepper { opacity: .35; }
+.count-row.gone .nf-btn { background: #fee2e2; border-color: #fecaca; color: #b91c1c; }
+.btn.confirm { background: #fee2e2; color: #b91c1c; }
+.count-row { flex-wrap: wrap; row-gap: 8px; }
+.count-row > div:first-child { flex: 1 1 150px; min-width: 150px; }
+.count-ctl { margin-left: auto; }
+.recount-card { align-self: start; }
+.recount-card .item-name { min-height: 0; }

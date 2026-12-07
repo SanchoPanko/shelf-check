@@ -1,5 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '1.5'; // see CHANGELOG.md
+const APP_VERSION = '1.6'; // see CHANGELOG.md
+const MIN_SCRIPT = '1.5'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
 const TIERS = [10, 20, 40, 50];
@@ -159,7 +160,7 @@ VIEWS.login = ({ msg = '' } = {}) => {
     if (!el) return;
     const sv = S.scriptVersion;
     el.textContent = `App v${APP_VERSION}` + (sv ? ` · Script v${sv}` : '');
-    el.classList.toggle('warn', !!sv && sv !== APP_VERSION && !DEMO);
+    el.classList.toggle('warn', !!sv && !DEMO && verLess(sv, MIN_SCRIPT));
     if (el.classList.contains('warn')) el.textContent += ' · versions don’t match, update the other one';
   };
   showVersion();
@@ -201,9 +202,6 @@ VIEWS.home = async ({ refresh = false } = {}) => {
           <span class="ico">${I.snow}</span><span class="count">${h.expired}</span>
           <h2>Freeze / Dispose today</h2><p>Past their date</p>
         </button>
-        ${h.recount ? `<button class="tile recount big" data-go="recount" style="min-height:150px">
-          <span class="ico">${I.layers}</span><span class="count">${h.recount}</span>
-          <h2>Count on hand</h2><p>Same item on file with different dates. Count how many are left of each.</p></button>` : ''}
         ${h.nodate ? `<button class="tile nodate big" data-go="list" data-params='{"kind":"nodate"}' style="min-height:150px">
           <span class="ico">${I.cal}</span><span class="count">${h.nodate}</span>
           <h2>Dates to fix</h2><p>Items with a missing or unreadable expiration date</p></button>` : ''}
@@ -211,9 +209,13 @@ VIEWS.home = async ({ refresh = false } = {}) => {
       <aside>
         <div class="notes" id="notes"></div>
         <div class="stats">
-          <div class="stat"><b>${h.tracked}</b><span>items tracked</span></div>
-          <div class="stat"><b>${h.checkedToday}</b><span>you checked today</span></div>
+          <div class="stat"><b>${h.tracked}</b><span>Items tracked</span></div>
+          <div class="stat"><b>${h.checkedToday}</b><span>You checked today</span></div>
         </div>
+        ${h.recount ? `<button class="side-card recount" data-go="recount">
+          <span class="ico">${I.layers}</span>
+          <span class="txt"><b>Count on hand</b><small>Items with more than one date</small></span>
+          <span class="count">${h.recount}</span></button>` : ''}
       </aside>
     </div>`);
   renderNotes(h.notes);
@@ -295,20 +297,28 @@ VIEWS.recount = async () => {
     list.innerHTML = groups.map((g, gi) => `<article class="item recount-card" data-g="${gi}">
       <div class="item-name">${esc(g.name)}</div><div class="item-meta">${esc(g.category || g.group)} · ${g.entries.length} dates on file</div>
       ${g.entries.map((e, ei) => { const [n, u] = daysLabel(e.daysLeft); return `<div class="count-row">
-        <div><b>${esc(niceDate(e.expiry))}</b><small>${n} ${u}${e.received ? ' · received ' + esc(niceDate(e.received)) : ''}</small></div>
-        ${stepper(`c${gi}_${ei}`, e.qty ?? '')}</div>`; }).join('')}
-      <div class="actions"><button class="btn primary" style="background:var(--accent)" data-save="${gi}">Save counts</button></div></article>`).join('');
+        <div><b>${esc(niceDate(e.expiry))}</b><small>${n} ${u}${e.received ? ' · received ' + esc(niceDate(e.received)) : ''}</small><small class="gone-note">Not found, will be marked sold</small></div>
+        <div class="count-ctl">${stepper(`c${gi}_${ei}`, e.qty ?? '')}${notFoundBtn(`c${gi}_${ei}`)}</div></div>`; }).join('')}
+      <div class="actions"><button class="btn primary" style="background:var(--accent)" data-save="${gi}">Save counts</button>
+        <button class="btn" data-none="${gi}">None found · all sold</button></div></article>`).join('');
     wireSteppers(list);
+    wireNotFound(list);
+    list.querySelectorAll('[data-none]').forEach((b) => b.onclick = () => {
+      if (!b.classList.contains('confirm')) { b.classList.add('confirm'); b.textContent = 'Tap again to mark all sold'; setTimeout(() => { b.classList.remove('confirm'); b.textContent = 'None found · all sold'; }, 3500); return; }
+      const gi = Number(b.dataset.none);
+      groups[gi].entries.forEach((e, ei) => { document.getElementById(`c${gi}_${ei}`).value = 0; });
+      list.querySelector(`[data-save="${gi}"]`).click();
+    });
     list.querySelectorAll('[data-save]').forEach((b) => b.onclick = async () => {
       const gi = Number(b.dataset.save), g = groups[gi];
       const counts = g.entries.map((e, ei) => ({ id: e.id, qty: document.getElementById(`c${gi}_${ei}`).value }));
-      if (counts.some((c) => c.qty === '')) return toast('Enter a count for every date (0 if none left)', true);
+      if (counts.some((c) => c.qty === '')) return toast('Enter a count for every date, or tap Not found', true);
       b.disabled = true;
       try {
         const r = await api('count', { counts });
         if (r?.home) S.home = r.home;
         const sold = counts.filter((c) => Number(c.qty) === 0).length;
-        toast(sold ? `Saved · ${sold} date${sold === 1 ? '' : 's'} marked sold` : 'Counts saved');
+        toast(sold === counts.length ? 'All dates marked sold' : sold ? `Saved · ${sold} date${sold === 1 ? '' : 's'} marked sold` : 'Counts saved');
         b.closest('.item').classList.add('leaving');
         setTimeout(() => { groups = groups.filter((x) => x !== g); draw(); }, 280);
       } catch (e) { toast(e.message, true); b.disabled = false; }
@@ -347,6 +357,30 @@ function openSheet(html) {
   return sheetRoot.querySelector('.sheet');
 }
 function closeSheet() { sheetRoot.innerHTML = ''; }
+
+function verLess(a, b) {
+  const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
+  if (pa.some(isNaN)) return true;
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d < 0; }
+  return false;
+}
+// "Not found" button for a count row: sets the count to 0 (= sold) and greys the row out. Tap again to undo.
+const notFoundBtn = (id) => `<button type="button" class="nf-btn" data-nf="${id}">Not found</button>`;
+function wireNotFound(root) {
+  const sync = (inp) => {
+    const row = inp.closest('.count-row'); if (!row) return;
+    const gone = inp.value !== '' && Number(inp.value) === 0;
+    row.classList.toggle('gone', gone);
+    const b = row.querySelector('[data-nf]'); if (b) b.textContent = gone ? 'Undo' : 'Not found';
+  };
+  root.querySelectorAll('[data-nf]').forEach((b) => {
+    const inp = root.querySelector('#' + b.dataset.nf);
+    b.onclick = () => { inp.value = b.closest('.count-row').classList.contains('gone') ? '' : 0; sync(inp); };
+    inp.addEventListener('input', () => sync(inp));
+    root.querySelectorAll(`[data-for="${b.dataset.nf}"]`).forEach((s) => s.addEventListener('click', () => sync(inp)));
+    sync(inp);
+  });
+}
 
 function stepper(id, val) {
   const minus = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14"/></svg>';
@@ -509,8 +543,8 @@ async function found(code) {
            <div class="field"><label>Item name</label><input id="name" placeholder="What is it?"></div>`}
     ${r.batches.length ? `<div class="field"><label>Also on file: how many are left of each?</label>
       ${r.batches.map((b, bi) => `<div class="count-row" data-exp="${esc(b.expiry || '')}">
-        <div><b>Expires ${esc(niceDate(b.expiry))}</b><small class="same-note">Same date as this delivery, will be replaced</small><small class="left-note">0 left = sold</small></div>
-        <span class="bstep">${stepper(`b${bi}`, b.qty ?? '')}</span></div>`).join('')}</div>` : ''}
+        <div><b>Expires ${esc(niceDate(b.expiry))}</b><small class="same-note">Same date as this delivery, will be replaced</small><small class="left-note">0 left = sold</small><small class="gone-note">Not found, will be marked sold</small></div>
+        <span class="bstep count-ctl">${stepper(`b${bi}`, b.qty ?? '')}${notFoundBtn(`b${bi}`)}</span></div>`).join('')}</div>` : ''}
     <div class="field"><label>Expiration date</label><input type="date" id="exp" min="${addDays(-30)}">
       <div class="quick">${quick.map(([d, l]) => `<button type="button" data-d="${d}">+${l}</button>`).join('')}</div></div>
     <div class="field"><label>Quantity</label>${stepper('qty', 1)}</div>
@@ -519,6 +553,7 @@ async function found(code) {
       <button class="btn" id="skip" style="height:56px">Cancel</button>
       <button class="btn accent wide" id="save" style="flex:1">Save & scan next</button></div>`;
   wireSteppers(box);
+  wireNotFound(box);
   const markSame = () => {
     const v = document.getElementById('exp').value;
     box.querySelectorAll('.count-row[data-exp]').forEach((row) => row.classList.toggle('same', !!v && row.dataset.exp === v));
