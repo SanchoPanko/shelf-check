@@ -1,5 +1,5 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '2.2'; // see CHANGELOG.md
+const APP_VERSION = '2.3'; // see CHANGELOG.md
 const MIN_SCRIPT = '2.0'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
@@ -591,7 +591,7 @@ function getDetector() {
   return detectorPromise;
 }
 // One scanner at a time: camGen changes whenever the camera stops, so old loops end by themselves.
-let camGen = 0, scanning = false, lastCode = '', lastSeen = 0, detectFails = 0;
+let camGen = 0, camStarting = false, scanning = false, lastCode = '', lastSeen = 0, detectFails = 0;
 function stopCamera() {
   camGen++; scanning = false;
   if (scanLoop) { clearTimeout(scanLoop); scanLoop = null; }
@@ -673,6 +673,7 @@ async function startCamera(paused = false) {
   cam.classList.remove('off', 'hit');
   msg.textContent = 'Starting camera…';
   const fail = (e) => {
+    camStarting = false;
     stopCamera();
     if (!document.getElementById('cam')) return;
     cam.classList.add('off');
@@ -680,31 +681,36 @@ async function startCamera(paused = false) {
     const why = n === 'NotAllowedError' ? 'Camera access is turned off for this app.<br>On the iPad: Settings › Apps › Safari › Camera › Allow, then tap Try again.'
       : n === 'NotReadableError' ? 'Another app is using the camera.<br>Close it, then tap Try again.'
       : n === 'NoSupport' ? 'This browser can’t use the camera. Open the app in Safari.'
+      : n === 'Timeout' ? 'The camera didn’t answer.'
       : 'The camera didn’t start.';
     msg.innerHTML = `<div>${why}<br><button class="btn accent" id="camretry" style="margin-top:14px">Try again</button><small class="cam-code">${esc(n)}</small><br><small>Or type the barcode below.</small></div>`;
     document.getElementById('camretry').onclick = () => startCamera(paused);
   };
   if (!navigator.mediaDevices?.getUserMedia) return fail({ name: 'NoSupport' });
-  // Try the best camera settings first, then simpler ones (some iPads refuse the first).
-  const tries = [
-    { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
-    { video: { facingMode: { ideal: 'environment' } }, audio: false },
-    { video: true, audio: false }
-  ];
+  camStarting = true;
+  // Same camera request as v2.0 (the one that works on the iPad). A request that never answers ends after 10 s with Try again.
+  const ask = (c) => {
+    const pr = navigator.mediaDevices.getUserMedia(c);
+    return Promise.race([pr, new Promise((_, rej) => setTimeout(() => {
+      pr.then((late) => late.getTracks().forEach((t) => t.stop()), () => {});
+      rej({ name: 'Timeout' });
+    }, 10000))]);
+  };
   let s = null, lastErr = null;
-  for (const c of tries) {
-    try { s = await navigator.mediaDevices.getUserMedia(c); break; } catch (e) { lastErr = e; if (e.name === 'NotAllowedError') break; }
+  try { s = await ask({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }); }
+  catch (e) {
+    lastErr = e;
+    if (e.name === 'OverconstrainedError' || e.name === 'NotFoundError') { try { s = await ask({ video: true, audio: false }); } catch (e2) { lastErr = e2; } }
   }
+  camStarting = false;
   if (gen !== camGen || !document.getElementById('video')) { s?.getTracks().forEach((t) => t.stop()); return; }
   if (!s) return fail(lastErr);
   stream = s;
-  // iPad stops the camera when the app goes to the background: start it again when it comes back.
-  s.getVideoTracks().forEach((t) => t.addEventListener('ended', () => { if (gen === camGen && document.getElementById('video')) startCamera(!scanning && !!document.querySelector('#result:not(.placeholder-panel)')); }));
-  video.setAttribute('autoplay', ''); video.setAttribute('playsinline', ''); video.muted = true;
+  msg.textContent = 'Starting camera… (video)';
   video.srcObject = stream;
-  const playing = await video.play().then(() => true).catch(() => false);
-  if (!playing) {
-    // The home-screen app sometimes needs a tap before video can play.
+  // Same as v2.0: start the video. If the iPad holds it back, a tap starts it.
+  const played = await Promise.race([video.play().then(() => 'ok', () => 'blocked'), new Promise((r) => setTimeout(() => r('slow'), 4000))]);
+  if (played === 'blocked') {
     msg.innerHTML = '<button class="btn accent" id="camtap">Tap to start the camera</button>';
     await new Promise((res) => { document.getElementById('camtap').onclick = () => video.play().then(res, res); });
   }
@@ -727,7 +733,7 @@ function resumeScanning() {
 }
 document.addEventListener('visibilitychange', () => {
   // Back from the background with a dead camera: restart it.
-  if (document.visibilityState === 'visible' && document.getElementById('video') && (!stream || stream.getVideoTracks().every((t) => t.readyState === 'ended'))) {
+  if (document.visibilityState === 'visible' && !camStarting && document.getElementById('video') && (!stream || stream.getVideoTracks().every((t) => t.readyState === 'ended'))) {
     startCamera(!document.querySelector('#result.placeholder-panel'));
   }
 });
