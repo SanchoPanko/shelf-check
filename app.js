@@ -1,5 +1,5 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '2.3'; // see CHANGELOG.md
+const APP_VERSION = '2.5'; // see CHANGELOG.md
 const MIN_SCRIPT = '2.0'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
@@ -592,10 +592,13 @@ function getDetector() {
 }
 // One scanner at a time: camGen changes whenever the camera stops, so old loops end by themselves.
 let camGen = 0, camStarting = false, scanning = false, lastCode = '', lastSeen = 0, detectFails = 0;
+// Every camera stream this app ever opened, so none can be left holding the camera.
+const allStreams = new Set();
 function stopCamera() {
   camGen++; scanning = false;
   if (scanLoop) { clearTimeout(scanLoop); scanLoop = null; }
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+  allStreams.forEach((st) => st.getTracks().forEach((t) => t.stop())); allStreams.clear();
   // Let go of the camera fully, so it starts again next time (iPad).
   const v = document.getElementById('video');
   if (v) { try { v.pause(); } catch (e) {} v.srcObject = null; }
@@ -660,7 +663,15 @@ VIEWS.scan = ({ code = '' } = {}) => {
   };
   startCamera(!!code);
   // Always there: restarts the camera without leaving the screen.
-  document.getElementById('camrestart').onclick = () => { toast('Restarting camera…'); startCamera(!document.querySelector('#result.placeholder-panel')); };
+  document.getElementById('camrestart').onclick = () => {
+    toast('Restarting camera…');
+    stopCamera();
+    // A brand-new video element, so nothing from the old one is kept.
+    const old = document.getElementById('video'), fresh = document.createElement('video');
+    fresh.id = 'video'; fresh.setAttribute('playsinline', ''); fresh.muted = true;
+    old.replaceWith(fresh);
+    setTimeout(() => startCamera(!document.querySelector('#result.placeholder-panel')), 300);
+  };
   paintOutbox();
   if (code) { document.getElementById('bc').value = code; loadScanData().then(() => found(code)); }
 };
@@ -691,6 +702,7 @@ async function startCamera(paused = false) {
   // Same camera request as v2.0 (the one that works on the iPad). A request that never answers ends after 10 s with Try again.
   const ask = (c) => {
     const pr = navigator.mediaDevices.getUserMedia(c);
+    pr.then((st) => allStreams.add(st), () => {});
     return Promise.race([pr, new Promise((_, rej) => setTimeout(() => {
       pr.then((late) => late.getTracks().forEach((t) => t.stop()), () => {});
       rej({ name: 'Timeout' });
@@ -731,6 +743,7 @@ function resumeScanning() {
   scanning = true;
   runScanner(camGen);
 }
+window.addEventListener('pagehide', () => stopCamera());
 document.addEventListener('visibilitychange', () => {
   // Back from the background with a dead camera: restart it.
   if (document.visibilityState === 'visible' && !camStarting && document.getElementById('video') && (!stream || stream.getVideoTracks().every((t) => t.readyState === 'ended'))) {
@@ -795,14 +808,12 @@ function parseTyped(d, order) {
   return iso(dt);
 }
 function dateEntryHtml() {
-  const quick = [[7, '1 week'], [14, '2 weeks'], [30, '1 month'], [90, '3 months'], [180, '6 months'], [365, '1 year']];
   return `<div class="date-entry">
     <div class="date-display"><div class="dd-main"><div class="dd-val" id="ddv"></div><div class="dd-hint" id="ddh"></div></div>
       <span class="cal-btn" aria-label="Pick from calendar">${I.cal}<input type="date" id="exp" min="${addDays(-30)}"></span></div>
     <div class="dkeys">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((k) => `<button type="button" data-dk="${k}">${k}</button>`).join('')}
       <button type="button" data-dk="order" class="ghost" id="dorder"></button><button type="button" data-dk="0">0</button>
-      <button type="button" data-dk="del" class="ghost" aria-label="Delete">⌫</button></div>
-    <div class="quick">${quick.map(([d, l]) => `<button type="button" data-d="${d}">+${l}</button>`).join('')}</div></div>`;
+      <button type="button" data-dk="del" class="ghost" aria-label="Delete">⌫</button></div></div>`;
 }
 /** Wires the date entry inside root. onDate(isoOrEmpty) runs on every change. Returns a function that reads the date. */
 function wireDateEntry(root, onDate) {
@@ -825,7 +836,7 @@ function wireDateEntry(root, onDate) {
       hint.textContent = niceDate(v) + (bad ? ' · check the year' : ` · ${dl < 0 ? Math.abs(dl) + ' days ago' : dl === 0 ? 'today' : dl + ' days left'}`);
     } else {
       hint.className = 'dd-hint';
-      hint.textContent = !digits ? 'Type the date, or use the calendar or quick buttons'
+      hint.textContent = !digits ? 'Type the date on the keypad, or use the calendar'
         : (o === 'mdy' ? (digits.length < 4 ? 'Keep typing: month, day, then year (optional)' : 'Not a real date. Check it') : (digits.length < 6 ? 'Keep typing: year, month, day' : 'Not a real date. Check it'));
     }
     onDate(exp.value);
@@ -930,10 +941,12 @@ async function found(code) {
          <div class="field"><label>Item name</label><input id="name" value="${p ? esc(p.name) : ''}" placeholder="What is it?" autocomplete="off"></div>
          <div class="field"><label>Type (sets the discount rules)</label><div class="seg" id="grp">${groups.map(([g, l]) => `<button type="button" data-g="${g}" class="${p?.group === g ? 'on' : ''}">${l}</button>`).join('')}</div></div>`}
     <div class="field"><label>Expiration date</label>${dateEntryHtml()}</div>
-    <div class="field"><label>Note (optional)</label><input id="note" placeholder="e.g. back stock, top shelf" autocomplete="off"></div>
+    <button type="button" class="add-note" id="addnote">+ Add a note</button>
+    <div class="field" id="notefield" hidden><label>Note (optional)</label><input id="note" placeholder="e.g. back stock, top shelf" autocomplete="off"></div>
     <div class="row" style="display:flex;gap:10px;margin-top:20px">
       <button class="btn" id="skip" style="height:56px">Cancel</button>
       <button class="btn accent wide" id="save" style="flex:1">Save & scan next</button></div>`;
+  document.getElementById('addnote').onclick = (e) => { e.target.hidden = true; const f = document.getElementById('notefield'); f.hidden = false; f.querySelector('input').focus(); };
   box.querySelectorAll('#grp [data-g]').forEach((b) => b.onclick = () => { box.querySelectorAll('#grp [data-g]').forEach((x) => x.classList.toggle('on', x === b)); });
   const getDate = wireDateEntry(box, () => {});
   document.getElementById('skip').onclick = reset;

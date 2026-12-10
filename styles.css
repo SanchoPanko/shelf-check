@@ -367,3 +367,30 @@ html, body, button, a, input, label, textarea { touch-action: manipulation; }
 .camera .cam-restart { position: absolute; top: 12px; right: 12px; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 99px; background: rgba(15, 23, 42, .72); color: #fff; font-size: 14px; font-weight: 600; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
 .camera .cam-restart svg { display: block; width: 18px; height: 18px; }
 .camera .cam-restart:active { transform: scale(.96); }
+
+/* v2.5 — Register screen fits on the iPad without scrolling */
+.view:has(.scan-grid) .topbar { margin-bottom: 14px; }
+.scan-grid .panel { padding: 16px 18px; }
+.scan-grid .panel h3 { font-size: 18px; }
+.scan-grid .field { margin-top: 10px; }
+.scan-grid .field label { margin-bottom: 6px; }
+.scan-grid .field input { height: 48px; }
+.scan-grid .tag-new { margin-top: 4px; }
+.scan-grid .date-entry { gap: 8px; }
+.scan-grid .date-display { padding: 6px 8px 6px 14px; }
+.scan-grid .dd-val { font-size: 24px; }
+.scan-grid .cal-btn { width: 46px; height: 46px; }
+.scan-grid .dkeys { gap: 6px; }
+.scan-grid .dkeys button { height: 46px; }
+.scan-grid .manual { margin-top: 10px; }
+.scan-grid #save, .scan-grid #skip { height: 52px !important; }
+.scan-grid .row { margin-top: 12px !important; }
+.add-note { margin-top: 10px; padding: 6px 2px; color: var(--accent); font-weight: 600; font-size: 14px; background: none; }
+.add-note[hidden], #notefield[hidden] { display: none; }
+/* iPad upright: smaller camera so the item and keypad fit below it */
+@media (max-width: 900px) {
+  .scan-grid { gap: 12px; }
+  .scan-grid .camera { aspect-ratio: auto; height: 30vh; }
+}
+#app:has(.scan-grid) { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+@media (max-width: 900px) { .scan-grid .camera { height: 27vh; } }
