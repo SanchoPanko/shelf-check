@@ -1,5 +1,5 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '2.0'; // see CHANGELOG.md
+const APP_VERSION = '2.1'; // see CHANGELOG.md
 const MIN_SCRIPT = '2.0'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
@@ -625,19 +625,51 @@ VIEWS.scan = ({ code = '' } = {}) => {
 };
 
 async function startCamera(paused = false) {
-  const msg = document.getElementById('cammsg'), video = document.getElementById('video');
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-    if (!document.getElementById('video')) return stopCamera();
-    video.srcObject = stream; await video.play();
-    msg.textContent = '';
-  } catch (e) {
-    document.getElementById('cam')?.classList.add('off');
-    msg.innerHTML = 'Camera is not available.<br>Allow camera access in Safari settings, or type the barcode below.';
-    return;
+  const cam = document.getElementById('cam'), msg = document.getElementById('cammsg'), video = document.getElementById('video');
+  if (!cam) return;
+  stopCamera();
+  cam.classList.remove('off');
+  msg.textContent = 'Starting camera…';
+  const fail = (e) => {
+    stopCamera();
+    if (!document.getElementById('cam')) return;
+    cam.classList.add('off');
+    const n = e?.name || 'Error';
+    const why = n === 'NotAllowedError' ? 'Camera access is turned off for this app.<br>On the iPad: Settings › Apps › Safari › Camera › Allow, then tap Try again.'
+      : n === 'NotReadableError' ? 'Another app is using the camera.<br>Close it, then tap Try again.'
+      : n === 'NoSupport' ? 'This browser can’t use the camera. Open the app in Safari.'
+      : 'The camera didn’t start.';
+    msg.innerHTML = `<div>${why}<br><button class="btn accent" id="camretry" style="margin-top:14px">Try again</button><small class="cam-code">${esc(n)}</small><br><small>Or type the barcode below.</small></div>`;
+    document.getElementById('camretry').onclick = () => startCamera(paused);
+  };
+  if (!navigator.mediaDevices?.getUserMedia) return fail({ name: 'NoSupport' });
+  // Try the best camera settings first, then simpler ones (some iPads refuse the first).
+  const tries = [
+    { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+    { video: { facingMode: { ideal: 'environment' } }, audio: false },
+    { video: true, audio: false }
+  ];
+  let s = null, lastErr = null;
+  for (const c of tries) {
+    try { s = await navigator.mediaDevices.getUserMedia(c); break; } catch (e) { lastErr = e; if (e.name === 'NotAllowedError') break; }
   }
+  if (!s) return fail(lastErr);
+  if (!document.getElementById('video')) { s.getTracks().forEach((t) => t.stop()); return; }
+  stream = s;
+  video.setAttribute('autoplay', ''); video.setAttribute('playsinline', ''); video.muted = true;
+  video.srcObject = stream;
+  const playing = await video.play().then(() => true).catch(() => false);
+  if (!playing) {
+    // The home-screen app sometimes needs a tap before video can play.
+    msg.innerHTML = '<button class="btn accent" id="camtap">Tap to start the camera</button>';
+    await new Promise((res) => { document.getElementById('camtap').onclick = () => video.play().then(res, res); });
+  }
+  if (!document.getElementById('video')) return;
+  msg.textContent = '';
+  // No picture after a few seconds: offer a restart instead of a black box.
+  setTimeout(() => { if (stream && document.getElementById('video') === video && video.readyState < 2) fail({ name: 'NoPicture' }); }, 6000);
   let det;
-  try { det = await getDetector(); } catch (e) { msg.textContent = 'Could not load the scanner. Type the barcode below.'; return; }
+  try { det = await getDetector(); } catch (e) { msg.textContent = 'Could not load the scanner. Check the Wi-Fi, or type the barcode below.'; return; }
   if (paused) return; // an item is already open; scanning starts again after it is saved
   const tick = async () => {
     if (!stream) return;

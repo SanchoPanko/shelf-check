@@ -363,3 +363,4 @@ html, body, button, a, input, label, textarea { touch-action: manipulation; }
 .actions:has(.qty-line.full) { flex-wrap: wrap; }
 .qty-line.full { flex: 1 1 100%; }
 .qty-line.full ~ .btn { flex: 1; }
+.camera .cam-code { display: block; margin-top: 10px; opacity: .55; font-size: 12px; }
