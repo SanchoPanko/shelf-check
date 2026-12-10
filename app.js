@@ -1,5 +1,5 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '2.5'; // see CHANGELOG.md
+const APP_VERSION = '2.6'; // see CHANGELOG.md
 const MIN_SCRIPT = '2.0'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
@@ -702,8 +702,11 @@ async function startCamera(paused = false) {
   // Same camera request as v2.0 (the one that works on the iPad). A request that never answers ends after 10 s with Try again.
   const ask = (c) => {
     const pr = navigator.mediaDevices.getUserMedia(c);
-    pr.then((st) => allStreams.add(st), () => {});
+    let settled = false;
+    pr.then((st) => { settled = true; allStreams.add(st); }, () => { settled = true; });
     return Promise.race([pr, new Promise((_, rej) => setTimeout(() => {
+      // Only a camera that answered too late is closed here; a working camera is left alone.
+      if (settled) return;
       pr.then((late) => late.getTracks().forEach((t) => t.stop()), () => {});
       rej({ name: 'Timeout' });
     }, 10000))]);
