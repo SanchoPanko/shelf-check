@@ -50,7 +50,7 @@
       if (dl <= tiers[g].fd) expired = true;
       tiers[g].steps.forEach(([pct, d]) => { if (dl <= d && pct > tier) tier = pct; });
     }
-    return { ...it, received: it.received || addDays(-7), name: p[0], category: p[1], subcategory: p[2], group: g, price: p[4], daysLeft: dl, tier, expired, lastChecked: '', checkedBy: '' };
+    return { ...it, received: it.received || addDays(-7), name: p[0], category: p[1], subcategory: p[2], group: g, price: p[4], daysLeft: dl, tier, expired, lastChecked: it.lastChecked || (it.discount ? addDays(-3) : ''), checkedBy: it.checkedBy || (it.discount ? 'Ana' : ''), checkedTs: it.checkedTs || (it.discount ? Date.now() - 3 * day : 0) };
   }
   const recountGroups = () => {
     const by = {};
@@ -71,7 +71,7 @@
       else if (it.expired) expired++;
       else if (it.tier && it.discount < it.tier) t[it.tier]++;
     });
-    return { tiers: t, needsDiscount: t[10] + t[20] + t[40] + t[50], expired, nodate, recount: recountGroups().length, noqty: active().filter(needsQty).length, tracked: active().length, checkedToday: checked.size, notes, store: 'Demo Store' };
+    return { tiers: t, needsDiscount: t[10] + t[20] + t[40] + t[50], expired, nodate, recount: recountGroups().length, noqty: active().filter(needsQty).length, onDiscount: active().filter((i) => i.discount > 0 && !i.expired).length, tracked: active().length, checkedToday: checked.size, notes, store: 'Demo Store' };
   }
   const wait = (v) => new Promise((r) => setTimeout(() => r(v), 250));
   let users = [
@@ -96,7 +96,7 @@
     async call(action, req) {
       const user = { name: 'Demo User', role: 'Manager' };
       switch (action) {
-        case 'info': return wait({ store: 'Demo Store', version: '1.9' });
+        case 'info': return wait({ store: 'Demo Store', version: '2.0' });
         case 'login':
           if (String(req.pin) !== '1234') { await wait(); throw new Error('PIN not recognized (demo PIN is 1234)'); }
           return wait({ token: 'demo', user, autoLock: 5, home: home(user) });
@@ -109,6 +109,7 @@
             req.kind === 'recount' ? false :
             req.kind === 'all' ? true :
             req.kind === 'noqty' ? needsQty(it) :
+            req.kind === 'discounted' ? it.discount > 0 && !it.expired :
             !it.expired && it.tier === Number(req.tier) && it.discount < it.tier);
           out.sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999));
           if (req.kind === 'recount') return wait(recountGroups());
@@ -147,6 +148,7 @@
           else if (req.type === 'redate') { it.expiry = req.expiry; it.discount = 0; }
           else if (req.type === 'check') { if (req.units !== '' && req.units != null) it.qty = Number(req.units); }
           else it.status = { sold: 'Sold', freeze: 'Frozen', dispose: 'Disposed', remove: 'Removed' }[req.type];
+          it.lastChecked = todayIso(); it.checkedBy = user.name; it.checkedTs = Date.now();
           return wait({ home: home(user) });
         }
         case 'count': applyCounts(req.counts); return wait({ home: home(user) });

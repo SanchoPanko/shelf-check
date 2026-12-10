@@ -350,3 +350,16 @@ html, body, button, a, input, label, textarea { touch-action: manipulation; }
 #outbox { position: fixed; left: 50%; top: calc(10px + env(safe-area-inset-top)); transform: translate(-50%, -160%); z-index: 60; background: #1f2937; color: #fff; padding: 10px 18px; border-radius: 99px; font-size: 14px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,.18); transition: transform .25s; pointer-events: none; white-space: nowrap; }
 #outbox.show { transform: translate(-50%, 0); }
 #outbox.off { background: #b45309; }
+
+/* v2.0 — items on discount, last checked, search */
+.side-card.wide { margin: 18px 0 0; padding: 18px 20px; }
+.side-card.ondisc .ico { background: var(--accent-soft); color: var(--accent); }
+.side-card.ondisc .count { color: var(--accent); }
+.side-card.ondisc .txt b { font-size: 17px; }
+.checked-line { font-size: 13px; color: var(--ink-2); margin-top: -2px; }
+.pill.on { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.search-sep { grid-column: 1 / -1; color: var(--ink-2); font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; margin-top: 10px; }
+.search-more { grid-column: 1 / -1; justify-self: center; margin-top: 6px; padding: 12px 18px; border-radius: 99px; background: var(--card); box-shadow: var(--shadow); color: var(--ink-2); font-weight: 600; font-size: 15px; }
+.actions:has(.qty-line.full) { flex-wrap: wrap; }
+.qty-line.full { flex: 1 1 100%; }
+.qty-line.full ~ .btn { flex: 1; }

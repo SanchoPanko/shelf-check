@@ -1,6 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '1.9'; // see CHANGELOG.md
-const MIN_SCRIPT = '1.9'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '2.0'; // see CHANGELOG.md
+const MIN_SCRIPT = '2.0'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
 const TIERS = [10, 20, 40, 50];
@@ -247,6 +247,7 @@ function seedLists() {
     LISTS.expired = by((it) => it.expired);
     LISTS.nodate = by((it) => it.daysLeft === null);
     LISTS.noqty = by((it) => it.qty === null && !it.expired && it.daysLeft !== null);
+    LISTS.discounted = all.filter((it) => it.discount > 0 && !it.expired).sort((a, b) => (a.checkedTs || 0) - (b.checkedTs || 0));
     TIERS.forEach((t) => { LISTS['tier' + t] = by((it) => !it.expired && it.tier === t && it.discount < it.tier); });
   }).catch(() => {});
 }
@@ -354,20 +355,24 @@ VIEWS.discount = async () => {
         <div class="pct">${t}%</div><div class="lbl">${labels[t]}</div>
         <div class="n"><b>${h.tiers[t] || 0}</b><span>item${h.tiers[t] === 1 ? '' : 's'}</span></div>
       </button>`).join('')}</div>
+    <button class="side-card ondisc wide" data-go="list" data-params='{"kind":"discounted"}'>
+      <span class="ico">${I.tag}</span>
+      <span class="txt"><b>Items currently on discount</b><small>Check they're still on the shelf and update how many are left. Oldest check first.</small></span>
+      <span class="count">${h.onDiscount ?? ''}</span></button>
     <p class="hint">Chilled, freezable chilled and dry items each have their own timing. Managers can change it under Admin → Discount rules.</p>`);
 };
 
 VIEWS.list = async ({ kind, tier }) => {
-  const title = kind === 'tier' ? `Discount ${tier}%` : kind === 'expired' ? 'Freeze / Dispose today' : kind === 'noqty' ? 'Needs quantity' : 'Dates to fix';
-  const cls = kind === 'tier' ? `t${tier}` : kind === 'expired' ? 'tfd' : kind === 'noqty' ? 'tq' : 't20';
+  const title = kind === 'tier' ? `Discount ${tier}%` : kind === 'expired' ? 'Freeze / Dispose today' : kind === 'noqty' ? 'Needs quantity' : kind === 'discounted' ? 'Items currently on discount' : 'Dates to fix';
+  const cls = kind === 'tier' ? `t${tier}` : kind === 'expired' ? 'tfd' : kind === 'noqty' ? 'tq' : kind === 'discounted' ? 't10' : 't20';
   const ck = kind + (tier || '');
   const cached = LISTS[ck];
-  render(`${topbar(title, cached ? '' : 'Loading…')}<div class="list ${cls}">${cached ? '' : '<div class="skeleton"></div>'.repeat(4)}</div>`);
+  render(`${topbar(title, cached ? '&nbsp;' : 'Loading…')}<div class="list ${cls}">${cached ? '' : '<div class="skeleton"></div>'.repeat(4)}</div>`);
   let items = cached ? cached.filter((x) => !GONE.has(x.id) && !GONE.has(ck + '|' + x.id)) : null;
   const sub = document.querySelector('.topbar .sub');
   const draw = () => {
     LISTS[ck] = items;
-    if (sub) sub.textContent = kind === 'noqty' ? `${items.length} item${items.length === 1 ? '' : 's'} · count them when you pass by` : `${items.length} item${items.length === 1 ? '' : 's'} · most urgent first`;
+    if (sub) sub.textContent = kind === 'discounted' ? `${items.length} item${items.length === 1 ? '' : 's'} · checked longest ago first` : kind === 'noqty' ? `${items.length} item${items.length === 1 ? '' : 's'} · count them when you pass by` : `${items.length} item${items.length === 1 ? '' : 's'} · most urgent first`;
     const list = app.querySelector('.list');
     if (!list) return;
     if (!items.length) {
@@ -382,7 +387,7 @@ VIEWS.list = async ({ kind, tier }) => {
         if (removed) {
           const card = b.closest('.item'); card.classList.add('leaving');
           setTimeout(() => { items = items.filter((x) => x.id !== it.id); draw(); }, 280);
-        }
+        } else draw();
       }, ck);
     });
   };
@@ -435,9 +440,13 @@ VIEWS.recount = async () => {
   draw();
 };
 
+function checkedWhen(d) {
+  const n = Math.round((Date.parse(addDays(0)) - Date.parse(d)) / 86400000);
+  return n <= 0 ? 'today' : n === 1 ? 'yesterday' : `${niceDate(d)} (${n} days ago)`;
+}
 function itemCard(it, kind, tier, i) {
   const [num, unit] = daysLabel(it.daysLeft);
-  const pct = kind === 'tier' ? tier : 0;
+  const pct = kind === 'tier' ? tier : kind === 'discounted' ? it.discount : 0;
   const priceRow = it.price ? (pct ? `<span class="old">${money(it.price)}</span><span class="new">${money(it.price * (1 - pct / 100))}</span>` : `<span>${money(it.price)}</span>`) : '';
   const buttons = kind === 'tier'
     ? `<button class="btn primary" data-act="discount" data-id="${esc(it.id)}">Discounted ${tier}%</button>
@@ -447,6 +456,9 @@ function itemCard(it, kind, tier, i) {
          <button class="btn danger" data-act="dispose" data-id="${esc(it.id)}">Dispose</button>`
       : kind === 'ok'
         ? `<button class="btn" data-act="sold" data-id="${esc(it.id)}">Sold out</button>`
+      : kind === 'discounted'
+        ? `<div class="qty-line full">${stepper('q_' + esc(it.id), it.qty ?? 1)}<button class="btn primary" style="background:var(--accent)" data-act="setqty" data-id="${esc(it.id)}">Save count</button></div>
+           <button class="btn" data-act="sold" data-id="${esc(it.id)}">Sold out</button>`
       : kind === 'noqty'
         ? `<div class="qty-line">${stepper('q_' + esc(it.id), 1)}<button class="btn primary" style="background:var(--accent)" data-act="setqty" data-id="${esc(it.id)}">Save</button></div>`
         : `<button class="btn primary" style="background:var(--accent)" data-act="redate" data-id="${esc(it.id)}">Set date</button>`;
@@ -457,7 +469,8 @@ function itemCard(it, kind, tier, i) {
       <div class="days"><b>${num}</b><small>${unit}</small></div>
     </div>
     <div class="price-row">${priceRow}${it.qty != null ? `<span class="pill">Qty ${it.qty}</span>` : ''}
-      ${it.discount ? `<span class="pill">Already ${it.discount}% off</span>` : ''}${it.notes ? `<span class="pill">${esc(it.notes.slice(0, 40))}</span>` : ''}</div>
+      ${it.discount ? `<span class="pill ${kind === 'discounted' ? 'on' : ''}">${kind === 'discounted' ? 'On' : 'Already'} ${it.discount}% off</span>` : ''}${it.notes ? `<span class="pill">${esc(it.notes.slice(0, 40))}</span>` : ''}</div>
+    ${it.lastChecked ? `<div class="checked-line">Last checked ${esc(checkedWhen(it.lastChecked))}${it.checkedBy ? ' by ' + esc(it.checkedBy) : ''}</div>` : ''}
     <div class="actions">${buttons}<button class="btn" data-act="more" data-id="${esc(it.id)}" aria-label="More">${I.dots}</button></div>
   </article>`;
 }
@@ -515,6 +528,7 @@ function itemAction(act, it, tier, done, ck = '') {
     closeSheet(); toast(okMsg);
     if (removes) GONE.add(['sold', 'freeze', 'dispose', 'remove'].includes(type) ? it.id : ck + '|' + it.id);
     else if (extra && extra.units !== undefined && extra.units !== '') it.qty = Number(extra.units);
+    if (!removes) { it.lastChecked = addDays(0); it.checkedBy = S.user?.name || ''; if (type === 'discount') it.discount = Number(extra.pct) || it.discount; }
     S.homeStale = true;
     done(removes);
     queue('act', { id: it.id, type, ...extra }, { label: it.name, id: it.id, ck });
@@ -542,7 +556,8 @@ function itemAction(act, it, tier, done, ck = '') {
   if (act === 'setqty') {
     const q = document.getElementById('q_' + it.id)?.value;
     if (q === '' || q == null) return toast('Enter how many', true);
-    return run('check', { units: q }, Number(q) === 0 ? 'Marked sold' : `Quantity saved · ${q}`, true);
+    if (Number(q) === 0) return run('sold', { units: 0 }, 'None left · marked sold', true);
+    return run('check', { units: q }, `Quantity saved · ${q}`, ck === 'noqty');
   }
   if (act === 'discount') qtySheet(`Discounted ${tier}%`, it.price ? `<div class="muted">New price ${money(it.price * (1 - tier / 100))}</div>` : '', `Done · ${tier}%`, 'accent', 'discount', `Marked ${tier}% off`, tier);
   else if (act === 'sold') run('sold', {}, 'Marked sold out', true);
@@ -819,37 +834,43 @@ async function found(code) {
 
 // ---------- search ----------
 VIEWS.search = ({ q = '' } = {}) => {
-  render(`${topbar('Search', 'Items on file and the product list')}
+  render(`${topbar('Search', 'Items being tracked in the store')}
     <div class="search-box">${I.search}<input id="q" type="search" placeholder="Item name or barcode" autocomplete="off" autocorrect="off" spellcheck="false" value="${esc(q)}"></div>
     <div class="list" id="res"></div>`);
   const input = document.getElementById('q'), res = document.getElementById('res');
   input.focus();
-  let items = null, t;
+  let items = null, t, showAll = false, lastQ = '';
   const kindOf = (it) => it.expired ? 'expired' : it.daysLeft === null ? 'nodate' : it.tier && it.discount < it.tier ? 'tier' : 'ok';
   const draw = () => {
     const raw = input.value.trim(), words = raw.toLowerCase().split(/\s+/).filter(Boolean), digits = raw.replace(/\D/g, '');
     const isCode = digits.length >= 4 && digits.length === raw.replace(/\s/g, '').length;
     stack[stack.length - 1].params = { q: raw };
+    if (raw !== lastQ) { showAll = false; lastQ = raw; }
     if (raw.length < 2) { res.innerHTML = `<div class="empty" style="grid-column:1/-1"><h3>Find any item</h3><p>Type at least 2 letters of the name, or part of the barcode.</p></div>`; return; }
     const match = (name, key) => isCode ? normKey(key).includes(normKey(digits) || digits) : words.every((w) => String(name).toLowerCase().includes(w));
     const hits = (items || []).filter((it) => match(it.name, it.key || it.barcode)).slice(0, 40);
     const onFile = new Set((items || []).map((it) => it.key));
+    // The full product list has old and discontinued items, so it is only searched when asked.
     const prods = [];
-    if (S.scan) for (const [k, p] of Object.entries(S.scan.p)) {
+    if (showAll && S.scan) for (const [k, p] of Object.entries(S.scan.p)) {
       if (prods.length >= 20) break;
       if (p[3] !== 'Z' && !onFile.has(k) && match(p[0], k)) prods.push([k, p]);
     }
     res.innerHTML = (items === null ? '<div class="skeleton"></div>' : '') +
       hits.map((it, i) => itemCard(it, kindOf(it), it.tier, i)).join('') +
-      prods.map(([k, p], i) => `<article class="item prod-hit" style="animation-delay:${Math.min(i, 12) * 30}ms">
-        <div class="item-name">${esc(p[0])}</div><div class="item-meta">${esc([p[1], p[2]].filter(Boolean).join(' · ') || GCODE[p[3]])} · <b>No date on file</b></div>
-        <div class="actions"><button class="btn primary" style="background:var(--accent)" data-reg="${esc(k)}">Register date</button></div></article>`).join('') +
-      (items !== null && !hits.length && !prods.length ? `<div class="empty" style="grid-column:1/-1"><h3>Nothing found</h3><p>Check the spelling, or scan it under Register new date.</p></div>` : '');
+      (items !== null && !hits.length ? `<div class="empty" style="grid-column:1/-1"><h3>Not being tracked</h3><p>No item with that name or barcode has a date on file.</p></div>` : '') +
+      (showAll ? `<div class="search-sep">From the product list (not tracked, may be old items)</div>` +
+        (prods.length ? prods.map(([k, p], i) => `<article class="item prod-hit" style="animation-delay:${Math.min(i, 12) * 30}ms">
+          <div class="item-name">${esc(p[0])}</div><div class="item-meta">${esc([p[1], p[2]].filter(Boolean).join(' · ') || GCODE[p[3]])} · Not tracked</div>
+          <div class="actions"><button class="btn" data-reg="${esc(k)}">It's in the store · add a date</button></div></article>`).join('')
+          : `<div class="empty" style="grid-column:1/-1"><p>Nothing in the product list either.</p></div>`)
+        : (items !== null ? `<button class="search-more" id="showall">Can't find it? Look in the full product list</button>` : ''));
+    document.getElementById('showall')?.addEventListener('click', () => { showAll = true; loadScanData().then(draw); draw(); });
     res.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => {
       const it = items.find((x) => x.id === b.dataset.id);
       itemAction(b.dataset.act, it, it.tier, (removed) => {
-        if (removed) { items = items.filter((x) => x.id !== it.id); draw(); }
-        else api('list', { kind: 'all' }).then((l) => { items = l; draw(); }).catch(() => {});
+        if (removed) items = items.filter((x) => x.id !== it.id);
+        draw();
       });
     });
     res.querySelectorAll('[data-reg]').forEach((b) => b.onclick = () => go('scan', { code: b.dataset.reg }));
