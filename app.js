@@ -1,5 +1,5 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '2.1'; // see CHANGELOG.md
+const APP_VERSION = '2.2'; // see CHANGELOG.md
 const MIN_SCRIPT = '2.0'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
@@ -590,9 +590,47 @@ function getDetector() {
   }
   return detectorPromise;
 }
+// One scanner at a time: camGen changes whenever the camera stops, so old loops end by themselves.
+let camGen = 0, scanning = false, lastCode = '', lastSeen = 0, detectFails = 0;
 function stopCamera() {
+  camGen++; scanning = false;
   if (scanLoop) { clearTimeout(scanLoop); scanLoop = null; }
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+  // Let go of the camera fully, so it starts again next time (iPad).
+  const v = document.getElementById('video');
+  if (v) { try { v.pause(); } catch (e) {} v.srcObject = null; }
+}
+function runScanner(gen) {
+  const video = document.getElementById('video');
+  getDetector().then((det) => {
+    const tick = async () => {
+      if (gen !== camGen || !scanning || !stream) return;
+      try {
+        if (video.readyState >= 2) {
+          const codes = await det.detect(video);
+          detectFails = 0;
+          if (gen !== camGen || !scanning) return;
+          const c = codes[0]?.rawValue;
+          if (c) {
+            // The same barcode still in front of the camera right after saving is ignored,
+            // so one item is never registered twice by mistake.
+            const repeat = normKey(c) === normKey(lastCode) && Date.now() - lastSeen < 2500;
+            lastSeen = Date.now();
+            if (!repeat) {
+              lastCode = c; scanning = false; scanLoop = null;
+              beep(); document.getElementById('cam')?.classList.add('hit');
+              found(c); return;
+            }
+          }
+        }
+      } catch (e) {
+        // The scanner can get stuck after many errors: load a fresh one.
+        if (++detectFails > 20) { detectFails = 0; detectorPromise = null; if (gen === camGen && scanning) { scanLoop = null; runScanner(gen); } return; }
+      }
+      if (gen === camGen && scanning) scanLoop = setTimeout(tick, 120);
+    };
+    tick();
+  }).catch(() => { const m = document.getElementById('cammsg'); if (m) m.textContent = 'Could not load the scanner. Check the Wi-Fi, or type the barcode below.'; });
 }
 function beep() {
   try {
@@ -609,7 +647,8 @@ VIEWS.scan = ({ code = '' } = {}) => {
     <div class="scan-grid">
       <div>
         <div class="camera" id="cam"><video id="video" playsinline muted></video><div class="frame"></div>
-          <div class="cam-msg" id="cammsg">Starting camera…</div></div>
+          <div class="cam-msg" id="cammsg">Starting camera…</div>
+          <button type="button" class="cam-restart" id="camrestart">${I.refresh}<span>Restart camera</span></button></div>
         <form class="manual" id="manual"><input id="bc" inputmode="numeric" placeholder="Or type / scan with a scanner gun" autocomplete="off"><button class="btn accent" style="height:54px">Look up</button></form>
       </div>
       <div class="panel placeholder-panel" id="result">Point the camera at a barcode.<br>The item will appear here.</div>
@@ -617,9 +656,11 @@ VIEWS.scan = ({ code = '' } = {}) => {
   document.getElementById('manual').onsubmit = (e) => {
     e.preventDefault();
     const v = document.getElementById('bc').value.replace(/\D/g, '');
-    if (v) found(v);
+    if (v) { stopScanning(); lastCode = v; found(v); }
   };
   startCamera(!!code);
+  // Always there: restarts the camera without leaving the screen.
+  document.getElementById('camrestart').onclick = () => { toast('Restarting camera…'); startCamera(!document.querySelector('#result.placeholder-panel')); };
   paintOutbox();
   if (code) { document.getElementById('bc').value = code; loadScanData().then(() => found(code)); }
 };
@@ -628,7 +669,8 @@ async function startCamera(paused = false) {
   const cam = document.getElementById('cam'), msg = document.getElementById('cammsg'), video = document.getElementById('video');
   if (!cam) return;
   stopCamera();
-  cam.classList.remove('off');
+  const gen = camGen;
+  cam.classList.remove('off', 'hit');
   msg.textContent = 'Starting camera…';
   const fail = (e) => {
     stopCamera();
@@ -653,9 +695,11 @@ async function startCamera(paused = false) {
   for (const c of tries) {
     try { s = await navigator.mediaDevices.getUserMedia(c); break; } catch (e) { lastErr = e; if (e.name === 'NotAllowedError') break; }
   }
+  if (gen !== camGen || !document.getElementById('video')) { s?.getTracks().forEach((t) => t.stop()); return; }
   if (!s) return fail(lastErr);
-  if (!document.getElementById('video')) { s.getTracks().forEach((t) => t.stop()); return; }
   stream = s;
+  // iPad stops the camera when the app goes to the background: start it again when it comes back.
+  s.getVideoTracks().forEach((t) => t.addEventListener('ended', () => { if (gen === camGen && document.getElementById('video')) startCamera(!scanning && !!document.querySelector('#result:not(.placeholder-panel)')); }));
   video.setAttribute('autoplay', ''); video.setAttribute('playsinline', ''); video.muted = true;
   video.srcObject = stream;
   const playing = await video.play().then(() => true).catch(() => false);
@@ -664,33 +708,29 @@ async function startCamera(paused = false) {
     msg.innerHTML = '<button class="btn accent" id="camtap">Tap to start the camera</button>';
     await new Promise((res) => { document.getElementById('camtap').onclick = () => video.play().then(res, res); });
   }
-  if (!document.getElementById('video')) return;
+  if (gen !== camGen || !document.getElementById('video')) return;
   msg.textContent = '';
   // No picture after a few seconds: offer a restart instead of a black box.
-  setTimeout(() => { if (stream && document.getElementById('video') === video && video.readyState < 2) fail({ name: 'NoPicture' }); }, 6000);
-  let det;
-  try { det = await getDetector(); } catch (e) { msg.textContent = 'Could not load the scanner. Check the Wi-Fi, or type the barcode below.'; return; }
+  setTimeout(() => { if (gen === camGen && stream && video.readyState < 2) fail({ name: 'NoPicture' }); }, 6000);
   if (paused) return; // an item is already open; scanning starts again after it is saved
-  const tick = async () => {
-    if (!stream) return;
-    try {
-      if (video.readyState >= 2) {
-        const codes = await det.detect(video);
-        if (codes.length) { const c = codes[0].rawValue; beep(); document.getElementById('cam').classList.add('hit'); stopScanning(); return found(c); }
-      }
-    } catch (e) {}
-    scanLoop = setTimeout(tick, 120);
-  };
-  tick();
+  scanning = true;
+  runScanner(gen);
 }
-function stopScanning() { if (scanLoop) { clearTimeout(scanLoop); scanLoop = null; } }
+function stopScanning() { scanning = false; if (scanLoop) { clearTimeout(scanLoop); scanLoop = null; } }
 function resumeScanning() {
   document.getElementById('cam')?.classList.remove('hit');
-  if (stream) { const v = document.getElementById('video'); getDetector().then((det) => {
-    const tick = async () => { if (!stream) return; try { const c = await det.detect(v); if (c.length) { beep(); document.getElementById('cam').classList.add('hit'); return found(c[0].rawValue); } } catch (e) {} scanLoop = setTimeout(tick, 120); };
-    tick();
-  }); }
+  lastSeen = Date.now(); // the item just handled may still be in view
+  if (!stream || scanning) return;
+  if (scanLoop) { clearTimeout(scanLoop); scanLoop = null; }
+  scanning = true;
+  runScanner(camGen);
 }
+document.addEventListener('visibilitychange', () => {
+  // Back from the background with a dead camera: restart it.
+  if (document.visibilityState === 'visible' && document.getElementById('video') && (!stream || stream.getVideoTracks().every((t) => t.readyState === 'ended'))) {
+    startCamera(!document.querySelector('#result.placeholder-panel'));
+  }
+});
 
 // ---------- scanner data kept on the iPad, so each scan shows up right away ----------
 const GCODE = { C: 'Chilled', F: 'Chilled (freezable)', D: 'Dry', Z: 'Frozen' };
@@ -802,13 +842,63 @@ function wireDateEntry(root, onDate) {
   exp.addEventListener('change', () => { if (exp.value) { digits = fromIso(exp.value); paint(); } });
   exp.addEventListener('click', () => { try { exp.showPicker(); } catch (e) {} });
   // Typing on a keyboard (when not in a text box) goes into the date too.
+  // (digits arrive through the keyboard/scanner listener below, so a scanner gun never lands in the date)
+  dateKey = (k) => { if (document.body.contains(exp)) press(k); };
   document.onkeydown = (e) => {
     if (!document.body.contains(exp) || /INPUT|TEXTAREA/.test(document.activeElement?.tagName)) return;
-    if (/^\d$/.test(e.key)) { e.preventDefault(); press(e.key); } else if (e.key === 'Backspace') { e.preventDefault(); press('del'); }
+    if (e.key === 'Backspace') { e.preventDefault(); press('del'); }
   };
   paint();
   return () => exp.value;
 }
+
+// ---------- Bluetooth / USB barcode readers (they type like a keyboard) ----------
+// A reader types the whole barcode in a few milliseconds and ends with Enter. That burst is taken as a scan,
+// wherever the focus is. Slow typing on a real keyboard still goes to the date (or the box that has focus).
+let dateKey = null;
+const wedge = { buf: '', gaps: [], last: 0, timer: null };
+function wedgeFlush() {
+  const keys = wedge.buf; wedge.buf = ''; wedge.gaps = [];
+  if (!keys) return;
+  const ae = document.activeElement;
+  if (ae && (ae.id === 'bc' || ae.id === 'q')) { ae.value += keys; ae.dispatchEvent(new Event('input', { bubbles: true })); return; }
+  if (dateKey && document.getElementById('ddv')) { for (const k of keys) if (/\d/.test(k)) dateKey(k); return; }
+  const q = document.getElementById('q'), bc = document.getElementById('bc');
+  if (q) { q.value += keys; q.dispatchEvent(new Event('input', { bubbles: true })); } else if (bc) bc.value += keys;
+}
+function wedgeScan(code) {
+  wedge.buf = ''; wedge.gaps = [];
+  document.activeElement?.blur?.();
+  const q = document.getElementById('q');
+  if (q) { q.value = code; q.dispatchEvent(new Event('input', { bubbles: true })); return; }
+  if (document.getElementById('cam')) {
+    stopScanning(); lastCode = code; lastSeen = Date.now(); beep();
+    const bc = document.getElementById('bc'); if (bc) bc.value = code;
+    found(code);
+  }
+}
+window.addEventListener('keydown', (e) => {
+  if (!S.token || (!document.getElementById('cam') && !document.getElementById('q'))) return;
+  const ae = document.activeElement;
+  if (ae && /INPUT|TEXTAREA/.test(ae.tagName) && ae.id !== 'bc' && ae.id !== 'q') return; // item name, note: normal typing
+  const now = performance.now(), gap = now - wedge.last;
+  if (e.key === 'Enter' || e.key === 'Tab') {
+    const fast = wedge.buf.length >= 6 && wedge.gaps.every((g) => g < 60);
+    if (fast) { e.preventDefault(); e.stopPropagation(); clearTimeout(wedge.timer); wedgeScan(wedge.buf); return; }
+    if (wedge.buf) { clearTimeout(wedge.timer); wedgeFlush(); }
+    return; // a normal Enter (e.g. Look up)
+  }
+  if (e.key.length !== 1 || e.metaKey || e.ctrlKey || !/[0-9A-Za-z]/.test(e.key)) return;
+  e.preventDefault(); e.stopPropagation();
+  if (gap > 150 && wedge.buf) { clearTimeout(wedge.timer); wedgeFlush(); }
+  if (wedge.buf) wedge.gaps.push(gap);
+  wedge.buf += e.key; wedge.last = now;
+  clearTimeout(wedge.timer);
+  // Burst over without Enter: a long fast burst is still a scan, anything else is normal typing.
+  wedge.timer = setTimeout(() => {
+    if (wedge.buf.length >= 8 && wedge.gaps.every((g) => g < 60)) wedgeScan(wedge.buf); else wedgeFlush();
+  }, 150);
+}, true);
 
 async function found(code) {
   const box = document.getElementById('result');

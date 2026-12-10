@@ -364,3 +364,6 @@ html, body, button, a, input, label, textarea { touch-action: manipulation; }
 .qty-line.full { flex: 1 1 100%; }
 .qty-line.full ~ .btn { flex: 1; }
 .camera .cam-code { display: block; margin-top: 10px; opacity: .55; font-size: 12px; }
+.camera .cam-restart { position: absolute; top: 12px; right: 12px; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 99px; background: rgba(15, 23, 42, .72); color: #fff; font-size: 14px; font-weight: 600; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.camera .cam-restart svg { display: block; width: 18px; height: 18px; }
+.camera .cam-restart:active { transform: scale(.96); }
