@@ -71,7 +71,7 @@
       else if (it.expired) expired++;
       else if (it.tier && it.discount < it.tier) t[it.tier]++;
     });
-    return { tiers: t, needsDiscount: t[10] + t[20] + t[40] + t[50], expired, nodate, recount: recountGroups().length, noqty: active().filter(needsQty).length, onDiscount: active().filter((i) => i.discount > 0 && !i.expired).length, tracked: active().length, checkedToday: checked.size, notes, store: 'Demo Store' };
+    return { tiers: t, needsDiscount: t[10] + t[20] + t[40] + t[50], expired, nodate, recount: recountGroups().length, noqty: active().filter(needsQty).length, onDiscount: active().filter((i) => i.discount > 0 && !i.expired).length, tracked: active().length, checkedToday: checked.size, notes, store: 'Demo Store', productSync: { ok: true, at: new Date(new Date().setHours(3, 2, 0, 0)).toISOString(), read: 12, added: 3, updated: 9 } };
   }
   const wait = (v) => new Promise((r) => setTimeout(() => r(v), 250));
   let users = [
@@ -96,7 +96,7 @@
     async call(action, req) {
       const user = { name: 'Demo User', role: 'Manager' };
       switch (action) {
-        case 'info': return wait({ store: 'Demo Store', version: '3.1' });
+        case 'info': return wait({ store: 'Demo Store', version: '3.3' });
         case 'login':
           if (String(req.pin) !== '1234') { await wait(); throw new Error('PIN not recognized (demo PIN is 1234)'); }
           return wait({ token: 'demo', user, autoLock: 5, home: home(user) });

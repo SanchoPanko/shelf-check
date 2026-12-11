@@ -1,5 +1,5 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '3.1'; // see CHANGELOG.md
+const APP_VERSION = '3.3'; // see CHANGELOG.md
 const MIN_SCRIPT = '2.9'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
@@ -133,6 +133,21 @@ function toast(msg, err = false, ms = 2600) {
 }
 
 function render(html) { app.innerHTML = `<div class="view">${html}</div>`; window.scrollTo(0, 0); }
+
+/** "Products updated today 3:02 AM" under the date on home; red when the last nightly update failed. */
+function syncLine(s) {
+  if (!s || !s.at) return '';
+  const when = (iso) => {
+    if (!iso) return 'never';
+    const d = new Date(iso), now = new Date(), days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
+    const t = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    return days === 0 ? `today ${t}` : days === 1 ? `yesterday ${t}` : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + t;
+  };
+  if (!s.ok) return ` <span class="sync-line bad" title="${esc(s.error || '')}">· Product update failed ${esc(when(s.at))}${s.lastOk ? ` · last OK ${esc(when(s.lastOk))}` : ''}</span>`;
+  const stale = Date.now() - new Date(s.at) > 36 * 3600e3;
+  const extra = s.added ? ` · ${s.added} new` : '';
+  return ` <span class="sync-line${stale ? ' bad' : ''}">· Products updated ${esc(when(s.at))}${extra}</span>`;
+}
 
 function topbar(title, sub, { back = true, right = '' } = {}) {
   return `<header class="topbar">
@@ -304,7 +319,7 @@ VIEWS.home = async ({ refresh = false } = {}) => {
   const hello = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   render(`
-    ${topbar(`${hello}, ${first}`, today, { back: false, right: `
+    ${topbar(`${hello}, ${first}`, `${esc(today)}${syncLine(h.productSync)}`, { back: false, right: `
       <span class="chip"><span class="dot"></span>${h.checkedToday} checked today</span>
       <button class="icon-btn" id="refresh" aria-label="Refresh">${I.refresh}</button>
       ${isManager() ? `<button class="chip admin-chip" data-go="admin">${I.admin}<span>Admin</span></button>` : ''}
