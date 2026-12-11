@@ -96,7 +96,7 @@
     async call(action, req) {
       const user = { name: 'Demo User', role: 'Manager' };
       switch (action) {
-        case 'info': return wait({ store: 'Demo Store', version: '2.7' });
+        case 'info': return wait({ store: 'Demo Store', version: '3.1' });
         case 'login':
           if (String(req.pin) !== '1234') { await wait(); throw new Error('PIN not recognized (demo PIN is 1234)'); }
           return wait({ token: 'demo', user, autoLock: 5, home: home(user) });

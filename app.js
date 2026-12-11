@@ -1,6 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '2.7'; // see CHANGELOG.md
-const MIN_SCRIPT = '2.7'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '3.1'; // see CHANGELOG.md
+const MIN_SCRIPT = '2.9'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
 const TIERS = [10, 20, 40, 50];
@@ -62,7 +62,7 @@ async function apiCall(action, body, raw = false) {
   if (!out) throw offlineError();
   if (!out.ok) {
     if (out.auth && !raw) { lock('Your session ended. Enter your PIN again.'); }
-    const e = new Error(out.error || 'Something went wrong'); e.auth = !!out.auth; throw e;
+    const e = new Error(out.error || 'Something went wrong'); e.auth = !!out.auth; e.needCode = !!out.needCode; throw e;
   }
   return out.data;
 }
@@ -177,6 +177,31 @@ function lock(msg) {
 
 // ---------- views ----------
 const VIEWS = {};
+const CODE_KEY = 'shelfcheck-storecode';
+
+/** Store code: typed once per iPad. Without it the script refuses every PIN, so nobody can guess PINs from outside. */
+VIEWS.storeCode = ({ msg = '' } = {}) => {
+  document.onkeydown = null;
+  render(`<section class="login"><div class="login-card">
+    <div class="brand"><span class="brand-mark">${I.logo}</span> Shelf Check</div>
+    <div class="store-name">This iPad needs the store code once.</div>
+    <input id="scode" class="code-input" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="20">
+    <button class="btn accent wide" id="scsave" style="margin-top:14px">Save</button>
+    <div class="login-msg" id="msg">${esc(msg)}</div>
+    <div class="muted code-help">A manager can find it in Admin › Settings, or in the sheet menu Expiry App › Show store code.</div>
+    <div class="version">App v${APP_VERSION}</div>
+  </div></section>`);
+  const inp = document.getElementById('scode');
+  const save = () => {
+    const v = inp.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (v.length < 12) { document.getElementById('msg').textContent = 'The code has 12 letters and numbers.'; return; }
+    localStorage.setItem(CODE_KEY, v); localStorage.setItem(CODE_KEY + '-tried', '1');
+    VIEWS.login({ msg: 'Store code saved. Enter your PIN.' });
+  };
+  document.getElementById('scsave').onclick = save;
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+  setTimeout(() => inp.focus(), 50);
+};
 
 VIEWS.login = ({ msg = '' } = {}) => {
   let pin = '';
@@ -205,11 +230,12 @@ VIEWS.login = ({ msg = '' } = {}) => {
     const card = app.querySelector('.login-card');
     card.classList.add('is-signing');
     try {
-      const r = await api('login', { pin });
+      const r = await api('login', { pin, storeCode: localStorage.getItem(CODE_KEY) || '' });
       S.token = r.token; S.user = r.user; S.home = r.home || null; S.autoLock = r.autoLock || 5;
       resetIdle(); stack.length = 0; go('home'); flush();
     } catch (e) {
       card.classList.remove('is-signing');
+      if (e.needCode) { localStorage.removeItem(CODE_KEY); return VIEWS.storeCode({ msg: localStorage.getItem(CODE_KEY + '-tried') ? e.message : '' }); }
       dots.classList.remove('shake'); void dots.offsetWidth; dots.classList.add('shake');
       m.textContent = e.message; pin = ''; paint();
     } finally { sending = false; }
@@ -472,8 +498,8 @@ function itemCard(it, kind, tier, i) {
     </div>
     <div class="price-row">${priceRow}${it.qty != null ? `<span class="pill">Qty ${it.qty}</span>` : ''}
       ${it.discount ? `<span class="pill ${kind === 'discounted' ? 'on' : ''}">${kind === 'discounted' ? 'On' : 'Already'} ${it.discount}% off</span>` : ''}${it.notes ? `<span class="pill">${esc(it.notes.slice(0, 40))}</span>` : ''}</div>
-    <div class="checked-line">${it.received ? `Received ${esc(niceDate(it.received))}` : ''}${it.received && it.lastChecked ? ' · ' : ''}${it.lastChecked ? `Last checked ${esc(checkedWhen(it.lastChecked))}${it.checkedBy ? ' by ' + esc(it.checkedBy) : ''}` : ''}</div>
     <div class="actions">${buttons}<button class="btn" data-act="more" data-id="${esc(it.id)}" aria-label="More">${I.dots}</button></div>
+    <div class="card-foot"><div>${it.received ? `Received ${esc(niceDate(it.received))}` : ''}</div><div>${it.lastChecked ? `Last checked ${esc(checkedWhen(it.lastChecked))}${it.checkedBy ? ' by ' + esc(it.checkedBy) : ''}` : ''}</div></div>
   </article>`;
 }
 
@@ -1209,6 +1235,8 @@ const ADMIN = {
       <div class="field"><label>Old product classes treated as Chilled</label><input id="s-cold" value="${esc(st.coldClasses)}">
         <div class="muted" style="margin-top:6px">Used until a product has its new category. Separate with commas.</div></div>
       <div class="field"><label>Old product classes that are frozen (not tracked)</label><input id="s-frozen" value="${esc(st.frozenClasses || 'Frozen')}"></div>
+      ${st.storeCode ? `<div class="field"><label>Store code (type once on a new iPad)</label><div class="code-show">${esc(st.storeCode)}</div>
+        <div class="muted" style="margin-top:6px">To change it: sheet menu Expiry App › Make a new store code. Every iPad then types the new one once.</div></div>` : ''}
       <div style="margin-top:20px"><button class="btn accent wide" id="savesettings">Save settings</button></div></div>`;
     wireSteppers(body());
     document.getElementById('savesettings').onclick = async (e) => {
