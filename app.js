@@ -1,6 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '2.6'; // see CHANGELOG.md
-const MIN_SCRIPT = '2.0'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '2.7'; // see CHANGELOG.md
+const MIN_SCRIPT = '2.7'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
 const TIERS = [10, 20, 40, 50];
@@ -33,6 +33,7 @@ const I = {
   admin: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>',
   search: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
   box: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5V8Z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg>',
+  clock: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>',
   logo: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><path d="m8 12 2.5 2.5L15 9"/></svg>'
 };
 
@@ -282,7 +283,8 @@ VIEWS.home = async ({ refresh = false } = {}) => {
       <button class="icon-btn" id="refresh" aria-label="Refresh">${I.refresh}</button>
       ${isManager() ? `<button class="chip admin-chip" data-go="admin">${I.admin}<span>Admin</span></button>` : ''}
       <button class="icon-btn" id="lockbtn" aria-label="Lock">${I.lock}</button>` })}
-    <button class="search-bar" data-go="search">${I.search}<span>Search any item by name or barcode</span></button>
+    <div class="search-row"><button class="search-bar" data-go="search">${I.search}<span>Search any item by name or barcode</span></button>
+      <button class="history-btn" data-go="history">${I.clock}<span>Item history</span></button></div>
     <div class="home-grid">
       <div class="tiles">
         <button class="tile big discount" data-go="discount">
@@ -470,7 +472,7 @@ function itemCard(it, kind, tier, i) {
     </div>
     <div class="price-row">${priceRow}${it.qty != null ? `<span class="pill">Qty ${it.qty}</span>` : ''}
       ${it.discount ? `<span class="pill ${kind === 'discounted' ? 'on' : ''}">${kind === 'discounted' ? 'On' : 'Already'} ${it.discount}% off</span>` : ''}${it.notes ? `<span class="pill">${esc(it.notes.slice(0, 40))}</span>` : ''}</div>
-    ${it.lastChecked ? `<div class="checked-line">Last checked ${esc(checkedWhen(it.lastChecked))}${it.checkedBy ? ' by ' + esc(it.checkedBy) : ''}</div>` : ''}
+    <div class="checked-line">${it.received ? `Received ${esc(niceDate(it.received))}` : ''}${it.received && it.lastChecked ? ' · ' : ''}${it.lastChecked ? `Last checked ${esc(checkedWhen(it.lastChecked))}${it.checkedBy ? ' by ' + esc(it.checkedBy) : ''}` : ''}</div>
     <div class="actions">${buttons}<button class="btn" data-act="more" data-id="${esc(it.id)}" aria-label="More">${I.dots}</button></div>
   </article>`;
 }
@@ -881,15 +883,15 @@ function wedgeFlush() {
   const keys = wedge.buf; wedge.buf = ''; wedge.gaps = [];
   if (!keys) return;
   const ae = document.activeElement;
-  if (ae && (ae.id === 'bc' || ae.id === 'q')) { ae.value += keys; ae.dispatchEvent(new Event('input', { bubbles: true })); return; }
+  if (ae && (ae.id === 'bc' || ae.id === 'q' || ae.id === 'hq')) { ae.value += keys; ae.dispatchEvent(new Event('input', { bubbles: true })); return; }
   if (dateKey && document.getElementById('ddv')) { for (const k of keys) if (/\d/.test(k)) dateKey(k); return; }
-  const q = document.getElementById('q'), bc = document.getElementById('bc');
+  const q = document.getElementById('q') || document.getElementById('hq'), bc = document.getElementById('bc');
   if (q) { q.value += keys; q.dispatchEvent(new Event('input', { bubbles: true })); } else if (bc) bc.value += keys;
 }
 function wedgeScan(code) {
   wedge.buf = ''; wedge.gaps = [];
   document.activeElement?.blur?.();
-  const q = document.getElementById('q');
+  const q = document.getElementById('q') || document.getElementById('hq');
   if (q) { q.value = code; q.dispatchEvent(new Event('input', { bubbles: true })); return; }
   if (document.getElementById('cam')) {
     stopScanning(); lastCode = code; lastSeen = Date.now(); beep();
@@ -898,9 +900,9 @@ function wedgeScan(code) {
   }
 }
 window.addEventListener('keydown', (e) => {
-  if (!S.token || (!document.getElementById('cam') && !document.getElementById('q'))) return;
+  if (!S.token || (!document.getElementById('cam') && !document.getElementById('q') && !document.getElementById('hq'))) return;
   const ae = document.activeElement;
-  if (ae && /INPUT|TEXTAREA/.test(ae.tagName) && ae.id !== 'bc' && ae.id !== 'q') return; // item name, note: normal typing
+  if (ae && /INPUT|TEXTAREA/.test(ae.tagName) && ae.id !== 'bc' && ae.id !== 'q' && ae.id !== 'hq') return; // item name, note: normal typing
   const now = performance.now(), gap = now - wedge.last;
   if (e.key === 'Enter' || e.key === 'Tab') {
     const fast = wedge.buf.length >= 6 && wedge.gaps.every((g) => g < 60);
@@ -975,6 +977,40 @@ async function found(code) {
     resumeScanning();
   }
 }
+
+// ---------- item history (past dates, also sold out / disposed ones) ----------
+const HIST = { q: '', rows: null };
+VIEWS.history = ({ q = HIST.q } = {}) => {
+  render(`${topbar('Item history', 'Every date entered for an item, also ones already sold or disposed')}
+    <div class="search-box">${I.search}<input id="hq" type="search" placeholder="Item name or barcode, e.g. provolone" autocomplete="off" autocorrect="off" spellcheck="false" value="${esc(q)}"></div>
+    <div id="hres"></div>`);
+  const input = document.getElementById('hq'), res = document.getElementById('hres');
+  input.focus();
+  const statusCls = { 'On the shelf': 'on', Sold: 'sold', Disposed: 'gone', Frozen: 'frz', Removed: 'gone' };
+  const draw = (rows) => {
+    if (!rows) { res.innerHTML = '<div class="skeleton"></div>'; return; }
+    if (!rows.length) { res.innerHTML = `<div class="empty"><h3>No dates found</h3><p>Nothing has been registered for that name or barcode yet.</p></div>`; return; }
+    const groups = [];
+    rows.forEach((r) => { let g = groups.find((x) => x.key === r.key && x.name === r.name); if (!g) groups.push(g = { key: r.key, name: r.name, rows: [] }); g.rows.push(r); });
+    res.innerHTML = groups.map((g) => `<article class="hist-card"><div class="item-name">${esc(g.name)}</div>
+      <div class="item-meta">${esc(g.rows[0].barcode)} · ${g.rows.length} date${g.rows.length === 1 ? '' : 's'}, newest first</div>
+      ${g.rows.map((r) => `<div class="hist-row">
+        <div class="hist-date"><b>${esc(niceDate(r.expiry))}</b><span class="hpill ${statusCls[r.status] || ''}">${esc(r.status)}</span>${r.discount ? `<span class="hpill">${r.discount}% off</span>` : ''}</div>
+        <small>${[r.received ? 'Received ' + niceDate(r.received) : '', r.closed ? `${r.status} ${niceDate(r.closed)}${r.closedBy ? ' by ' + r.closedBy : ''}` : (r.lastChecked ? `Last checked ${checkedWhen(r.lastChecked)}${r.checkedBy ? ' by ' + r.checkedBy : ''}` : ''), r.qty != null ? 'Qty ' + r.qty : ''].filter(Boolean).map(esc).join(' · ')}</small>
+      </div>`).join('')}</article>`).join('');
+  };
+  let t, seq = 0;
+  const run = () => {
+    const v = input.value.trim(); HIST.q = v;
+    stack[stack.length - 1].params = { q: v };
+    if (v.length < 2) { res.innerHTML = `<div class="empty"><h3>Look up past dates</h3><p>Type at least 2 letters of the name, or scan / type the barcode.</p></div>`; return; }
+    const my = ++seq; draw(null);
+    api('history', { q: v }).then((rows) => { if (my === seq && document.getElementById('hres')) { HIST.rows = rows; draw(rows); } })
+      .catch((e) => { if (my === seq) res.innerHTML = `<div class="empty"><h3>Couldn't load</h3><p>${esc(e.message)}</p></div>`; });
+  };
+  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(run, 450); });
+  if (q && HIST.rows && q === HIST.q) draw(HIST.rows); else run();
+};
 
 // ---------- search ----------
 VIEWS.search = ({ q = '' } = {}) => {

@@ -394,3 +394,24 @@ html, body, button, a, input, label, textarea { touch-action: manipulation; }
 }
 #app:has(.scan-grid) { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 @media (max-width: 900px) { .scan-grid .camera { height: 27vh; } }
+
+/* v2.7 — even cards, item history */
+.list .item .actions { margin-top: auto; }
+.checked-line:empty { display: none; }
+.search-row { display: flex; gap: 12px; margin-bottom: 18px; }
+.search-row .search-bar { margin-bottom: 0; flex: 1; min-width: 0; }
+.history-btn { flex: none; display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 18px; background: var(--card); border-radius: 18px; box-shadow: var(--shadow); color: var(--ink); font-weight: 600; font-size: 15px; }
+.history-btn svg { display: block; color: var(--accent); }
+#hres { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; align-items: start; }
+#hres .empty, #hres .skeleton { grid-column: 1 / -1; }
+.hist-card { background: var(--card); border-radius: 20px; box-shadow: var(--shadow); padding: 18px; }
+.hist-row { padding: 10px 0; border-top: 1px solid var(--line); }
+.hist-card .item-meta { margin-bottom: 8px; }
+.hist-date { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.hist-row small { display: block; color: var(--ink-2); font-size: 13px; margin-top: 3px; }
+.hpill { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 99px; background: var(--bg); color: var(--ink-2); }
+.hpill.on { background: #dcfce7; color: #15803d; }
+.hpill.sold { background: var(--accent-soft); color: var(--accent); }
+.hpill.gone { background: #fee2e2; color: #b91c1c; }
+.hpill.frz { background: #dbeafe; color: #1d4ed8; }
+@media (max-width: 560px) { .history-btn span { display: none; } }

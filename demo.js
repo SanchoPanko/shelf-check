@@ -96,7 +96,7 @@
     async call(action, req) {
       const user = { name: 'Demo User', role: 'Manager' };
       switch (action) {
-        case 'info': return wait({ store: 'Demo Store', version: '2.0' });
+        case 'info': return wait({ store: 'Demo Store', version: '2.7' });
         case 'login':
           if (String(req.pin) !== '1234') { await wait(); throw new Error('PIN not recognized (demo PIN is 1234)'); }
           return wait({ token: 'demo', user, autoLock: 5, home: home(user) });
@@ -114,6 +114,13 @@
           out.sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999));
           if (req.kind === 'recount') return wait(recountGroups());
           return wait(out);
+        }
+        case 'history': {
+          const q = String(req.q || '').toLowerCase(), dig = q.replace(/\D/g, '');
+          const rows = items.map(enrich).filter((i) => dig.length >= 4 ? i.key.includes(dig.replace(/^0+/, '')) : q.split(/\s+/).every((w) => i.name.toLowerCase().includes(w)))
+            .map((i) => ({ name: i.name, barcode: i.barcode, key: i.key, expiry: i.expiry, received: i.received, status: i.status === 'Active' ? 'On the shelf' : i.status, qty: i.qty, discount: i.discount, closed: i.status === 'Active' ? '' : todayIso(), closedBy: i.status === 'Active' ? '' : 'Demo User', lastChecked: i.lastChecked, checkedBy: i.checkedBy }))
+            .sort((a, b) => (b.expiry || '').localeCompare(a.expiry || ''));
+          return wait(rows);
         }
         case 'scanData': {
           const code = { Chilled: 'C', 'Chilled (freezable)': 'F', Dry: 'D', Frozen: 'Z' };
