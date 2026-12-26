@@ -1,6 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '3.3'; // see CHANGELOG.md
-const MIN_SCRIPT = '2.9'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '3.3.1'; // see CHANGELOG.md
+const MIN_SCRIPT = '3.4.1'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.apiUrl;
 const TIERS = [10, 20, 40, 50];
@@ -21,6 +21,7 @@ const daysLabel = (d) => d === null ? ['?', 'no date'] : d < 0 ? [Math.abs(d), M
 const tierClass = (p) => p ? 't' + p : 'tfd';
 
 const I = {
+  print: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6z"/></svg>',
   tag: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>',
   scan: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>',
   snow: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M4.9 4.9l14.2 14.2M2 12h20M4.9 19.1 19.1 4.9"/></svg>',
@@ -487,6 +488,25 @@ function checkedWhen(d) {
   const n = Math.round((Date.parse(addDays(0)) - Date.parse(d)) / 86400000);
   return n <= 0 ? 'today' : n === 1 ? 'yesterday' : `${niceDate(d)} (${n} days ago)`;
 }
+/** Discount that goes on a price label: the one being applied, or the one the item already has. 0 = no label. */
+const labelPct = (it, kind) => !it.price || it.expired ? 0 : (kind !== 'discounted' && it.tier > it.discount ? it.tier : it.discount) || 0;
+/** Sends labels to the store's label printer, then checks that they really came out. */
+async function printLabel(it, pct, qty = 1) {
+  const many = qty === 1 ? 'label' : `${qty} labels`;
+  toast(`Sending ${many} to the printer…`);
+  try {
+    const r = await api('printLabel', { id: it.id, pct, qty });
+    if (!r.printer.online) return toast('The label is waiting: the store PC that prints is not answering. It prints if the PC is back within an hour.', true, 7000);
+    for (const wait of [4000, 5000, 7000]) {
+      await new Promise((ok) => setTimeout(ok, wait));
+      if (!S.token) return;
+      const s = await apiCall('printStatus', { job: r.job }, true);
+      if (s.status === 'Printed') return toast(qty === 1 ? 'Label printed ✓' : `${qty} labels printed ✓`);
+      if (s.printer.problem) return toast(`${s.printer.problem}. The label prints once that is fixed.`, true, 7000);
+    }
+    toast('The label has not printed yet. Check the label printer.', true, 7000);
+  } catch (e) { toast('Label not confirmed. ' + e.message, true, 5000); }
+}
 function itemCard(it, kind, tier, i) {
   const [num, unit] = daysLabel(it.daysLeft);
   const pct = kind === 'tier' ? tier : kind === 'discounted' ? it.discount : 0;
@@ -512,7 +532,7 @@ function itemCard(it, kind, tier, i) {
       <div class="days"><b>${num}</b><small>${unit}</small></div>
     </div>
     <div class="price-row">${priceRow}${it.qty != null ? `<span class="pill">Qty ${it.qty}</span>` : ''}
-      ${it.discount ? `<span class="pill ${kind === 'discounted' ? 'on' : ''}">${kind === 'discounted' ? 'On' : 'Already'} ${it.discount}% off</span>` : ''}${it.notes ? `<span class="pill">${esc(it.notes.slice(0, 40))}</span>` : ''}</div>
+      ${it.discount ? `<span class="pill ${kind === 'discounted' ? 'on' : ''}">${kind === 'discounted' ? 'On' : 'Already'} ${it.discount}% off</span>` : ''}${it.notes ? `<span class="pill">${esc(it.notes.slice(0, 40))}</span>` : ''}${['tier', 'discounted', 'ok'].includes(kind) && labelPct(it, kind) ? `<button class="print-btn" data-act="print" data-id="${esc(it.id)}">${I.print}<span>Print label</span></button>` : ''}</div>
     <div class="actions">${buttons}<button class="btn" data-act="more" data-id="${esc(it.id)}" aria-label="More">${I.dots}</button></div>
     <div class="card-foot"><div>${it.received ? `Received ${esc(niceDate(it.received))}` : ''}</div><div>${it.lastChecked ? `Last checked ${esc(checkedWhen(it.lastChecked))}${it.checkedBy ? ' by ' + esc(it.checkedBy) : ''}` : ''}</div></div>
   </article>`;
@@ -596,6 +616,12 @@ function itemAction(act, it, tier, done, ck = '') {
     };
   };
 
+  if (act === 'print') {
+    // One tap = one label. A second tap within 2 seconds is ignored; ⋯ has the choice of how many.
+    if (Date.now() - (it.printedAt || 0) < 2000) return;
+    it.printedAt = Date.now();
+    return printLabel(it, labelPct(it, ck));
+  }
   if (act === 'setqty') {
     const q = document.getElementById('q_' + it.id)?.value;
     if (q === '' || q == null) return toast('Enter how many', true);
@@ -611,11 +637,19 @@ function itemAction(act, it, tier, done, ck = '') {
     const sh = openSheet(`<h3>${esc(it.name)}</h3><div class="muted">${esc(niceDate(it.expiry))}${it.lastChecked ? ' · last checked ' + esc(it.lastChecked) + (it.checkedBy ? ' by ' + esc(it.checkedBy) : '') : ''}</div>
       <div class="field"><label>Still on the shelf? Update the count</label>${stepper('units', it.qty)}</div>
       <div class="row"><button class="btn accent" id="check">Save count</button></div>
+      ${labelPct(it, ck) ? `<div class="field"><label>Price labels, ${labelPct(it, ck)}% off: ${money(it.price)} → ${money(it.price * (1 - labelPct(it, ck) / 100))}</label>${stepper('labels', 1)}</div>
+      <div class="row"><button class="btn" id="printn">${I.print} Print labels</button></div>` : ''}
       <div class="row"><button class="btn" id="redate">Change date</button><button class="btn" id="sold">Sold out</button></div>
       <div class="row"><button class="btn" id="freeze">Freeze</button><button class="btn danger" id="dispose">Dispose</button></div>
       <div class="row"><button class="btn" id="remove">Remove (entered by mistake)</button></div>`);
     wireSteppers(sh);
     sh.querySelector('#check').onclick = () => run('check', { units: sh.querySelector('#units').value }, 'Count saved', ck === 'noqty');
+    const pn = sh.querySelector('#printn');
+    if (pn) pn.onclick = () => {
+      const n = Number(sh.querySelector('#labels').value);
+      if (!Number.isInteger(n) || n < 1 || n > 50) return toast('Print 1 to 50 labels at a time', true);
+      closeSheet(); printLabel(it, labelPct(it, ck), n);
+    };
     sh.querySelector('#redate').onclick = dateSheet;
     sh.querySelector('#sold').onclick = () => run('sold', {}, 'Marked sold out', true);
     sh.querySelector('#freeze').onclick = () => itemAction('freeze', it, tier, done, ck);
@@ -1148,7 +1182,7 @@ const ADMIN = {
 
   async activity() {
     const [rows, users] = await Promise.all([api('adminLog', { ...rangeDates(A.range), person: A.person, kind: A.kind }), api('adminUsers')]);
-    const kinds = ['Login', 'Logout', 'Scan', 'Add date', 'Discount', 'Sold', 'Freeze', 'Dispose', 'Check', 'Change date', 'Remove', 'Note', 'Admin'];
+    const kinds = ['Login', 'Logout', 'Scan', 'Add date', 'Discount', 'Sold', 'Freeze', 'Dispose', 'Check', 'Change date', 'Remove', 'Print label', 'Note', 'Admin'];
     body().innerHTML = `${rangeChips(ADMIN.activity)}
       <div class="filters">
         <select id="f-person"><option value="">Everyone</option>${users.map((u) => `<option ${A.person === u.name ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>

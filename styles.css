@@ -429,3 +429,7 @@ html, body, button, a, input, label, textarea { touch-action: manipulation; }
 /* v3.3 product update line on home */
 .sync-line { white-space: nowrap; }
 .sync-line.bad { color: #c2410c; font-weight: 600; }
+
+/* Print label button on item cards */
+.print-btn { margin-left: auto; height: 38px; padding: 0 12px; border-radius: 12px; background: var(--bg); color: var(--ink); font-weight: 650; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
+.print-btn:active { transform: scale(.96); }

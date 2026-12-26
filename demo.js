@@ -96,7 +96,7 @@
     async call(action, req) {
       const user = { name: 'Demo User', role: 'Manager' };
       switch (action) {
-        case 'info': return wait({ store: 'Demo Store', version: '3.3' });
+        case 'info': return wait({ store: 'Demo Store', version: '3.4.1' });
         case 'login':
           if (String(req.pin) !== '1234') { await wait(); throw new Error('PIN not recognized (demo PIN is 1234)'); }
           return wait({ token: 'demo', user, autoLock: 5, home: home(user) });
@@ -158,6 +158,8 @@
           it.lastChecked = todayIso(); it.checkedBy = user.name; it.checkedTs = Date.now();
           return wait({ home: home(user) });
         }
+        case 'printLabel': return wait({ job: 'P1', printer: { online: true, problem: '' } });
+        case 'printStatus': return wait({ status: 'Printed', printer: { online: true, problem: '' } });
         case 'count': applyCounts(req.counts); return wait({ home: home(user) });
         case 'addNote':
           notes = [{ id: 'n' + Date.now(), text: req.text, from: user.name, created: todayIso() }, ...notes];
