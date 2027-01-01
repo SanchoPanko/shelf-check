@@ -493,3 +493,9 @@ button.recv-vendor.recv-head { padding: 18px 20px; }
 .loc-add { display: flex; gap: 8px; margin-top: 12px; }
 .dept-row.all { border-top: 0; }
 .dept-row.all .dept-cat-name { margin: 0; }
+
+/* tags */
+.tag-pill { max-width: 100%; text-align: left; }
+.tag-pill svg { color: var(--accent); }
+.tag-pick { margin: 18px 0 4px; }
+.scan-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }

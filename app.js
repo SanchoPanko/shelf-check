@@ -1,6 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '4.1'; // see CHANGELOG.md
-const MIN_SCRIPT = '4.1'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '4.2'; // see CHANGELOG.md
+const MIN_SCRIPT = '4.2'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 // Open the app with ?test=1 to use the test version of the script (config.js testApiUrl); everyone else uses apiUrl.
 const TEST = /[?&]test=1\b/.test(location.search) && !!CFG.testApiUrl;
@@ -120,7 +120,7 @@ function onFailed(e, err) {
   if (e.meta.id) { GONE.delete(e.meta.id); GONE.delete((e.meta.ck || '') + '|' + e.meta.id); }
   Object.keys(LISTS).forEach((k) => delete LISTS[k]);
   toast(`Not saved: ${e.meta.label || 'an item'}. ${err.message}`, true, 7000);
-  if (e.action === 'addItem' || e.action === 'setLocation') loadScanData(true);
+  if (e.action === 'addItem' || e.action === 'setLocation' || e.action === 'setTags') loadScanData(true);
   if (e.meta.recv) { delete RECV.days[e.meta.recv]; if (onView('received')) VIEWS.received(); }
 }
 function paintOutbox() {
@@ -287,7 +287,7 @@ VIEWS.login = ({ msg = '' } = {}) => {
 // Home numbers: shown right away from memory, refreshed quietly in the background.
 let homeLoad = null;
 function refreshHome() {
-  if (!homeLoad) homeLoad = api('home').then((h) => { S.home = h; S.homeAt = Date.now(); S.homeStale = false; S.locs = h.locations || []; seedLists(); return h; })
+  if (!homeLoad) homeLoad = api('home').then((h) => { S.home = h; S.homeAt = Date.now(); S.homeStale = false; S.locs = h.locations || []; S.tags = h.tags || []; seedLists(); return h; })
     .finally(() => { homeLoad = null; });
   return homeLoad;
 }
@@ -356,7 +356,7 @@ VIEWS.home = async ({ refresh = false } = {}) => {
           <span class="txt"><b>Received deliveries</b><small>Get today's received items from the register and add their dates, vendor by vendor</small></span></button>
         <button class="side-card wide recv places" data-go="locations">
           <span class="ico">${I.pin}</span>
-          <span class="txt"><b>Check by location</b><small>All the dates to check, grouped by where the items are in the store</small></span>
+          <span class="txt"><b>Check by location or tag</b><small>All the dates to check, grouped by where the items are in the store or by your own tags</small></span>
           ${h.toCheck ? `<span class="count">${h.toCheck}</span>` : ''}</button>
         ${h.nodate ? `<button class="tile nodate big" data-go="list" data-params='{"kind":"nodate"}' style="min-height:150px">
           <span class="ico">${I.cal}</span><span class="count">${h.nodate}</span>
@@ -549,14 +549,14 @@ function itemCard(it, kind, tier, i) {
       <div class="days"><b>${num}</b><small>${unit}</small></div>
     </div>
     <div class="price-row">${priceRow}${it.qty != null ? `<span class="pill">Qty ${it.qty}</span>` : ''}
-      ${it.discount ? `<span class="pill ${kind === 'discounted' ? 'on' : ''}">${kind === 'discounted' ? 'On' : 'Already'} ${it.discount}% off</span>` : ''}${it.notes ? `<span class="pill">${esc(it.notes.slice(0, 40))}</span>` : ''}${locPill(it)}${['tier', 'discounted', 'ok'].includes(kind) && labelPct(it, kind) ? `<button class="print-btn" data-act="print" data-id="${esc(it.id)}">${I.print}<span>Print label</span></button>` : ''}</div>
+      ${it.discount ? `<span class="pill ${kind === 'discounted' ? 'on' : ''}">${kind === 'discounted' ? 'On' : 'Already'} ${it.discount}% off</span>` : ''}${it.notes ? `<span class="pill">${esc(it.notes.slice(0, 40))}</span>` : ''}${locPill(it)}${tagPill(it)}${['tier', 'discounted', 'ok'].includes(kind) && labelPct(it, kind) ? `<button class="print-btn" data-act="print" data-id="${esc(it.id)}">${I.print}<span>Print label</span></button>` : ''}</div>
     <div class="actions">${buttons}<button class="btn" data-act="more" data-id="${esc(it.id)}" aria-label="More">${I.dots}</button></div>
     <div class="card-foot"><div>${it.received ? `Received ${esc(niceDate(it.received))}` : ''}</div><div>${it.lastChecked ? `Last checked ${esc(checkedWhen(it.lastChecked))}${it.checkedBy ? ' by ' + esc(it.checkedBy) : ''}` : ''}</div></div>
   </article>`;
 }
 
 // ---------- locations: where an item is kept in the store ----------
-const PLACE = { all: false, done: new Set() };   // all: every date instead of only the ones to check; done: handled here, until the fresh list arrives
+const PLACE = { all: false, by: 'loc', done: new Set() };   // all: every date instead of only the ones to check; done: handled here, until the fresh list arrives
 const kindOf = (it) => it.expired ? 'expired' : it.daysLeft === null ? 'nodate' : it.tier && it.discount < it.tier ? 'tier' : 'ok';
 /** Like kindOf, plus "needs quantity" and "on discount": what has to be done when someone stands in front of the item. */
 const placeKind = (it) => { const k = kindOf(it); return k !== 'ok' ? k : it.qty == null ? 'noqty' : it.discount > 0 ? 'discounted' : 'ok'; };
@@ -587,6 +587,83 @@ function pickLocation(it, done) {
   const c = sh.querySelector('#locclear'); if (c) c.onclick = () => set('');
 }
 
+// ---------- tags: your own labels, an item can have several ----------
+/** Tags of an item, with the changes made on this iPad that the server does not have yet. */
+const tagsOf = (key, base) => outbox.filter((x) => x.action === 'setTags' && x.meta.key === key)
+  .reduce((l, x) => l.filter((t) => !x.body.remove.includes(t) && !x.body.add.includes(t)).concat(x.body.add), base || []).sort();
+const itemTags = (it) => tagsOf(it.key, it.tags);
+const scanTags = (key) => tagsOf(key, S.scan?.t?.[key]);
+const tagPill = (it) => {
+  const l = itemTags(it);
+  if (!l.length && !S.tags?.length && !isManager()) return '';
+  return `<button type="button" class="pill loc-pill tag-pill ${l.length ? '' : 'none'}" data-act="tag" data-id="${esc(it.id)}">${I.tag}<span>${esc(l.join(', ') || 'Add tag')}</span></button>`;
+};
+function saveTags(it, add, remove) {
+  if (!add.length && !remove.length) return;
+  const next = itemTags(it).filter((t) => !remove.includes(t) && !add.includes(t)).concat(add).sort();
+  if (S.scan) { S.scan.t = S.scan.t || {}; if (next.length) S.scan.t[it.key] = next; else delete S.scan.t[it.key]; storeScan(); }
+  Object.values(LISTS).forEach((l) => l.forEach((x) => { if (x.key === it.key) x.tags = next; }));
+  it.tags = next;
+  queue('setTags', { barcode: it.barcode, name: it.name, add, remove }, { label: it.name, key: it.key });
+}
+function pickTags(it, done) {
+  const had = itemTags(it), on = new Set(had);
+  const sh = openSheet(`<h3>Tags</h3><div class="muted">${esc(it.name)}</div><div class="quick tag-pick" id="tagpick"></div>
+    ${isManager() ? '<form class="loc-add" id="tagadd"><input id="tagnew" maxlength="40" placeholder="New tag, e.g. Local" autocomplete="off"><button class="btn">Create</button></form>' : ''}
+    <div class="row"><button class="btn" id="cancel">Cancel</button><button class="btn accent" id="ok">Save tags</button></div>`);
+  const paint = () => {
+    const box = sh.querySelector('#tagpick');
+    box.innerHTML = S.tags.map((t, i) => `<button type="button" class="${on.has(t) ? 'on' : ''}" data-t="${i}">${esc(t)}</button>`).join('') || '<div class="muted">No tags yet. Create the first one below.</div>';
+    box.querySelectorAll('[data-t]').forEach((b) => b.onclick = () => { const t = S.tags[b.dataset.t]; if (on.has(t)) on.delete(t); else on.add(t); paint(); });
+  };
+  paint();
+  const create = async () => {
+    const i = sh.querySelector('#tagnew'), v = i?.value.trim();
+    if (!v) return true;
+    const same = S.tags.find((t) => t.toLowerCase() === v.toLowerCase());
+    if (same) on.add(same);
+    else { try { S.tags = await api('adminSaveTag', { was: '', name: v }); on.add(v); } catch (e) { toast(e.message, true); return false; } }
+    i.value = ''; paint(); return true;
+  };
+  const f = sh.querySelector('#tagadd'); if (f) f.onsubmit = (e) => { e.preventDefault(); create(); };
+  sh.querySelector('#cancel').onclick = closeSheet;
+  sh.querySelector('#ok').onclick = async (e) => {
+    e.target.disabled = true;
+    if (!await create()) { e.target.disabled = false; return; }   // a name typed but not created yet counts too
+    closeSheet();
+    saveTags(it, [...on].filter((t) => !had.includes(t)), had.filter((t) => !on.has(t)));
+    toast(on.size ? 'Tags saved' : 'No tags on this item'); done();
+  };
+}
+/** Managers: create, rename or delete a tag. after(newName) runs when saved ('' = deleted). */
+function tagSheet(was, after) {
+  const n = was && S.scan?.t ? Object.values(S.scan.t).filter((l) => l.includes(was)).length : 0;
+  const sh = openSheet(`<h3>${was ? 'Edit tag' : 'New tag'}</h3><div class="field"><label>Name</label><input id="tname" maxlength="40" value="${esc(was)}" placeholder="e.g. Local" autocomplete="off"></div>
+    <div class="row"><button class="btn" id="cancel">Cancel</button><button class="btn accent" id="ok">${was ? 'Save' : 'Create tag'}</button></div>
+    ${was ? '<div class="row"><button class="btn danger" id="tdel">Delete tag</button></div>' : ''}`);
+  const send = async (body, name, msg) => {
+    sh.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try {
+      // Tags saved a moment ago go first, so renaming never leaves one behind.
+      if (outbox.length) { await flush(); if (outbox.length) throw new Error('Some saves are still being sent. Try again in a moment.'); }
+      S.tags = await api('adminSaveTag', body);
+      const swap = (l) => l.filter((t) => t !== was).concat(l.includes(was) && name ? [name] : []).sort();
+      if (was) {
+        Object.values(LISTS).forEach((l) => l.forEach((x) => { if (x.tags?.includes(was)) x.tags = swap(x.tags); }));
+        if (S.scan?.t) { Object.keys(S.scan.t).forEach((k) => { S.scan.t[k] = swap(S.scan.t[k]); }); storeScan(); }
+      }
+      closeSheet(); toast(msg); after(name);
+    } catch (e) { toast(e.message, true); sh.querySelectorAll('button').forEach((b) => { b.disabled = false; }); }
+  };
+  sh.querySelector('#cancel').onclick = closeSheet;
+  sh.querySelector('#ok').onclick = () => { const v = sh.querySelector('#tname').value.trim(); if (!v) return toast('Type a name for the tag', true); if (v === was) return closeSheet(); send({ was, name: v }, v, was ? 'Tag renamed' : 'Tag created'); };
+  const d = sh.querySelector('#tdel');
+  if (d) d.onclick = () => {
+    if (!d.classList.contains('confirm')) { d.classList.add('confirm'); d.textContent = n ? `Tap again to take it off ${n} item${n === 1 ? '' : 's'} and delete it` : 'Tap again to delete it'; return; }
+    send({ was, remove: true }, '', 'Tag deleted');
+  };
+}
+
 /** Reads every open date again and repaints the location screens. */
 let placeLoad = null;
 function loadPlaces() {
@@ -607,45 +684,69 @@ function paintPlaces() {
 const placeItems = () => (LISTS.all || []).filter((it) => !GONE.has(it.id) && !PLACE.done.has(it.id));
 
 VIEWS.locations = ({ fresh = false } = {}) => {
-  const locs = S.locs || [], y = window.scrollY;
+  const byTag = PLACE.by === 'tag', locs = (byTag ? S.tags : S.locs) || [], y = window.scrollY;
+  const seg = `<div class="recv-days"><div class="seg" id="byseg"><button type="button" data-by="loc" class="${byTag ? '' : 'on'}">Location</button><button type="button" data-by="tag" class="${byTag ? 'on' : ''}">Tag</button></div>
+    ${byTag && isManager() ? '<button class="btn" id="newtag">+ New tag</button>' : ''}</div>`;
+  const wire = () => {
+    app.querySelectorAll('[data-by]').forEach((b) => b.onclick = () => { PLACE.by = b.dataset.by; VIEWS.locations({ fresh: !!LISTS.all }); });
+    const nt = document.getElementById('newtag'); if (nt) nt.onclick = () => tagSheet('', (name) => { PLACE.all = false; go('location', { name, by: 'tag' }); });
+  };
+  if (!locs.length && byTag) {
+    render(`${topbar('Check by tag', 'No tags yet')}${seg}<div class="empty"><h3>No tags yet</h3><p>${isManager() ? 'Create a tag, for example Local or Promo, then add it to any item.' : 'A manager can create tags.'}</p></div>`);
+    return wire();
+  }
   if (!locs.length) {
-    render(`${topbar('Check by location', 'No locations yet')}<div class="empty"><h3>Add your store locations first</h3>
+    render(`${topbar('Check by location', 'No locations yet')}${seg}<div class="empty"><h3>Add your store locations first</h3>
       <p>${isManager() ? 'For example Aisle 1, Dairy fridge, Freezer. Then pick where each department is kept.' : 'A manager can add them in Admin › Locations.'}</p>
       ${isManager() ? `<button class="btn accent" data-go="admin" data-params='{"tab":"locations"}'>Add locations</button>` : ''}</div>`);
-    return;
+    return wire();
   }
   const all = LISTS.all ? placeItems() : null, due = all ? all.filter(toCheck).length : 0;
   const row = (name) => {
-    const own = all.filter((it) => locOf(it) === name), n = own.filter(toCheck).length, old = own.filter((it) => placeKind(it) === 'expired').length;
+    const own = all.filter((it) => byTag ? itemTags(it).includes(name) : locOf(it) === name), n = own.filter(toCheck).length, old = own.filter((it) => placeKind(it) === 'expired').length;
     if (!name && !own.length) return '';
     return `<button class="panel recv-vendor recv-head ${name ? '' : 'noloc'}" data-place="${esc(name)}">
       <span class="grow"><b>${esc(name || 'No location yet')}</b><small>${own.length} date${own.length === 1 ? '' : 's'} on file${old ? ` · ${old} to freeze or dispose` : ''}</small></span>
       <span class="recv-left ${n ? '' : 'zero'}">${n ? `${n} to check` : '✓ Done'}</span><span class="recv-arrow side">${I.back}</span></button>`;
   };
-  render(`${topbar('Check by location', all ? `${due} date${due === 1 ? '' : 's'} to check` : 'Loading…')}
-    <div class="recv-list">${all ? locs.map(row).join('') + row('') : '<div class="skeleton" style="height:76px"></div>'.repeat(5)}</div>
+  render(`${topbar(byTag ? 'Check by tag' : 'Check by location', all ? `${due} date${due === 1 ? '' : 's'} to check in the store` : 'Loading…')}${seg}
+    <div class="recv-list">${all ? locs.map(row).join('') + (byTag ? '' : row('')) : '<div class="skeleton" style="height:76px"></div>'.repeat(5)}</div>
     <p class="hint">To check: discounts to put on, items to freeze or dispose, dates to fix and dates that need a count.</p>`);
   if (fresh) window.scrollTo(0, y);
-  app.querySelectorAll('[data-place]').forEach((b) => b.onclick = () => { PLACE.all = false; go('location', { name: b.dataset.place }); });
+  wire();
+  app.querySelectorAll('[data-place]').forEach((b) => b.onclick = () => { PLACE.all = false; go('location', { name: b.dataset.place, by: byTag ? 'tag' : 'loc' }); });
   if (!fresh) loadPlaces();
 };
 
-VIEWS.location = ({ name = '' } = {}) => {
-  render(`${topbar(name || 'No location yet', '&nbsp;', { right: name ? `<button class="chip admin-chip" id="placescan">${I.scan}<span>Scan items into here</span></button>` : '' })}
+VIEWS.location = ({ name = '', by = 'loc' } = {}) => {
+  const tag = by === 'tag';
+  render(`${topbar(name || 'No location yet', '&nbsp;', { right: `${tag && isManager() ? '<button class="chip admin-chip" id="tagedit"><span>Edit tag</span></button>' : ''}${name ? `<button class="chip admin-chip" id="placescan">${I.scan}<span>${tag ? 'Scan items to tag' : 'Scan items into here'}</span></button>` : ''}` })}
     <div class="seg" id="placeseg"><button type="button" data-all="0">To check</button><button type="button" data-all="1">All dates</button></div>
-    <div class="list"></div>`);
+    <div class="list"></div>${tag ? '<div id="nodates"></div>' : ''}`);
   const list = app.querySelector('.list'), sub = app.querySelector('.topbar .sub');
+  // Tagged items without an open date have no card, so they are listed below.
+  const drawNoDates = () => {
+    const box = document.getElementById('nodates'); if (!box) return;
+    const onFile = new Set((LISTS.all || []).map((it) => it.key));
+    const keys = LISTS.all ? [...new Set([...Object.keys(S.scan?.t || {}), ...outbox.filter((x) => x.action === 'setTags').map((x) => x.meta.key)])].filter((k) => !onFile.has(k) && scanTags(k).includes(name)) : [];
+    const its = keys.map((k) => ({ key: k, barcode: k, name: S.scan?.p[k]?.[0] || S.scan?.u[k]?.[0] || 'Barcode ' + k, tags: S.scan?.t?.[k] || [] })).sort((a, b) => a.name.localeCompare(b.name));
+    box.innerHTML = its.length ? `<div class="panel" style="margin-top:18px"><h3>Tagged, no date on file</h3>${its.map((it, i) => `<div class="recv-row placed"><div class="recv-txt"><b>${esc(it.name)}</b></div>
+      <button class="btn" data-tags="${i}">Tags</button><button class="btn" data-reg="${i}">Add a date</button></div>`).join('')}</div>` : '';
+    box.querySelectorAll('[data-tags]').forEach((b) => b.onclick = () => pickTags(its[b.dataset.tags], () => draw()));
+    box.querySelectorAll('[data-reg]').forEach((b) => b.onclick = () => go('scan', { code: its[b.dataset.reg].key }));
+  };
   const draw = PLACE.draw = () => {
     if (!document.body.contains(list)) return;
     app.querySelectorAll('#placeseg button').forEach((b) => b.classList.toggle('on', (b.dataset.all === '1') === PLACE.all));
     if (!LISTS.all) { list.innerHTML = '<div class="skeleton"></div>'.repeat(4); return; }
     // Counts typed but not saved yet stay as they are.
     const typed = [...list.querySelectorAll('input[id^="q_"]')].filter((i) => i.value !== i.defaultValue).map((i) => [i.id, i.value]);
-    const own = placeItems().filter((it) => locOf(it) === name), due = own.filter(toCheck);
+    const own = placeItems().filter((it) => tag ? itemTags(it).includes(name) : locOf(it) === name), due = own.filter(toCheck);
     const items = (PLACE.all ? own : due).slice().sort((a, b) => (a.daysLeft ?? -9999) - (b.daysLeft ?? -9999));
     sub.textContent = `${due.length} to check · ${own.length} date${own.length === 1 ? '' : 's'} on file`;
     list.innerHTML = items.map((it, i) => itemCard(it, placeKind(it), it.tier, i)).join('')
-      || `<div class="empty" style="grid-column:1/-1"><div class="big">✓</div><h3>${own.length ? 'All checked here' : 'Nothing here yet'}</h3><p>${own.length ? 'No dates need anything in this location right now.' : 'No dates on file for this location.'}</p></div>`;
+      || `<div class="empty" style="grid-column:1/-1"><div class="big">✓</div><h3>${own.length ? (tag ? 'All checked' : 'All checked here') : 'Nothing here yet'}</h3><p>${own.length ? `No dates need anything ${tag ? 'for this tag' : 'in this location'} right now.` : `No dates on file for this ${tag ? 'tag' : 'location'}.`}</p></div>`;
+    drawNoDates();
     typed.forEach(([id, v]) => { const i = document.getElementById(id); if (i) i.value = v; });
     wireSteppers(list);
     list.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => {
@@ -658,8 +759,10 @@ VIEWS.location = ({ name = '' } = {}) => {
     });
   };
   app.querySelectorAll('#placeseg button').forEach((b) => b.onclick = () => { PLACE.all = b.dataset.all === '1'; draw(); });
-  const ps = document.getElementById('placescan'); if (ps) ps.onclick = () => go('scan', { place: name });
-  draw(); loadPlaces();
+  const ps = document.getElementById('placescan'); if (ps) ps.onclick = () => go('scan', { place: name, by });
+  const te = document.getElementById('tagedit');
+  if (te) te.onclick = () => tagSheet(name, (now) => { if (!now) return back(); stack[stack.length - 1].params = { name: now, by }; VIEWS.location({ name: now, by }); });
+  draw(); loadPlaces(); loadScanData().then(drawNoDates);
 };
 
 // ---------- action sheets ----------
@@ -747,6 +850,7 @@ function itemAction(act, it, tier, done, ck = '') {
     return printLabel(it, labelPct(it, ck));
   }
   if (act === 'loc') return pickLocation(it, () => done(false));
+  if (act === 'tag') return pickTags(it, () => done(false));
   if (act === 'setqty') {
     const q = document.getElementById('q_' + it.id)?.value;
     if (q === '' || q == null) return toast('Enter how many', true);
@@ -846,9 +950,9 @@ function beep() {
   } catch (e) {}
 }
 
-VIEWS.scan = ({ code = '', place = '' } = {}) => {
+VIEWS.scan = ({ code = '', place = '', by = 'loc' } = {}) => {
   loadScanData();
-  render(`${place ? topbar('Items in ' + place, 'Scan each item that is kept here') : topbar('Register new date', 'Scan a barcode or type it in', {})}
+  render(`${place ? (by === 'tag' ? topbar('Tag: ' + place, 'Scan each item that gets this tag') : topbar('Items in ' + place, 'Scan each item that is kept here')) : topbar('Register new date', 'Scan a barcode or type it in', {})}
     <div class="scan-grid">
       <div>
         <div class="camera" id="cam"><video id="video" playsinline muted></video><div class="frame"></div>
@@ -856,7 +960,7 @@ VIEWS.scan = ({ code = '', place = '' } = {}) => {
           <button type="button" class="cam-restart" id="camrestart">${I.refresh}<span>Restart camera</span></button></div>
         <form class="manual" id="manual"><input id="bc" inputmode="numeric" placeholder="Or type / scan with a scanner gun" autocomplete="off"><button class="btn accent" style="height:54px">Look up</button></form>
       </div>
-      <div class="panel placeholder-panel" id="result">Point the camera at a barcode.<br>${place ? `Each item you scan is saved in <b>${esc(place)}</b>.` : 'The item will appear here.'}</div>
+      <div class="panel placeholder-panel" id="result">Point the camera at a barcode.<br>${place ? `Each item you scan ${by === 'tag' ? 'gets the tag' : 'is saved in'} <b>${esc(place)}</b>.` : 'The item will appear here.'}</div>
     </div>`);
   document.getElementById('manual').onsubmit = (e) => {
     e.preventDefault();
@@ -977,7 +1081,7 @@ const SCAN_KEY = 'shelfcheck-products';
 function storeScan() { try { localStorage.setItem(SCAN_KEY, JSON.stringify(S.scan)); } catch (e) {} }
 function loadScanData(force) {
   if (!S.scan) { try { S.scan = JSON.parse(localStorage.getItem(SCAN_KEY) || 'null'); } catch (e) {} }
-  if (!force && S.scan?.l && Date.now() - S.scan.at < 10 * 60000) return Promise.resolve(S.scan);
+  if (!force && S.scan?.t && Date.now() - S.scan.at < 10 * 60000) return Promise.resolve(S.scan);
   if (scanLoad) return scanLoad;
   // No progress bar: this runs quietly in the background.
   scanLoad = apiCall('scanData', {}).then((d) => { if (S.token) { S.scan = { ...d, at: Date.now() }; storeScan(); } return S.scan; })
@@ -1136,21 +1240,24 @@ window.addEventListener('keydown', (e) => {
 
 /** Scanning items into a location: each scan is saved right away, the next one can follow. */
 const PLACED = [];
-function foundForPlace(code, p, place) {
+function foundForPlace(code, p, place, by) {
+  const tag = by === 'tag';
   const box = document.getElementById('result'), key = normKey(code);
   const bad = !p ? 'Not in the product list. Register a date for it first.' : p.group === 'Frozen' ? 'Frozen items are not tracked.' : '';
   if (!bad) {
-    const it = { key, barcode: code, name: p.name, category: p.category, subcategory: p.subcategory }, was = scanLoc(key, p.category, p.subcategory);
-    if (was !== place) saveLocation(it, place);
-    const i = PLACED.findIndex((x) => x.it.key === key && x.place === place); if (i >= 0) PLACED.splice(i, 1);
-    PLACED.unshift({ it, place, note: was === place ? 'Already here' : was ? 'Moved from ' + was : 'Saved here' });
+    const it = { key, barcode: code, name: p.name, category: p.category, subcategory: p.subcategory, tags: S.scan?.t?.[key] || [] }, was = scanLoc(key, p.category, p.subcategory);
+    const has = tag && itemTags(it).includes(place);
+    if (tag) { if (!has) saveTags(it, [place], []); } else if (was !== place) saveLocation(it, place);
+    const i = PLACED.findIndex((x) => x.it.key === key && x.place === place && x.by === by); if (i >= 0) PLACED.splice(i, 1);
+    PLACED.unshift({ it, place, by, note: tag ? (has ? 'Already had this tag' : 'Tagged') : was === place ? 'Already here' : was ? 'Moved from ' + was : 'Saved here' });
   }
-  const mine = PLACED.filter((x) => x.place === place);
+  const mine = PLACED.filter((x) => x.place === place && x.by === by);
   box.innerHTML = `${bad ? `<h3>${esc(p?.name || 'Barcode ' + code)}</h3><p class="muted">${bad}</p>` : ''}
-    ${mine.length ? `<h3>In ${esc(place)}</h3><div class="muted">${mine.length} scanned. Scan the next item.</div>` : ''}
-    ${mine.slice(0, 12).map((x, i) => `<div class="recv-row placed"><div class="recv-txt"><b>${esc(x.it.name)}</b><small class="${i === 0 && !bad ? 'ok' : ''}">${esc(x.note)}</small></div><button class="btn" data-fix="${i}">Change</button></div>`).join('')}`;
+    ${mine.length ? `<h3>${tag ? 'Tagged' : 'In'} ${esc(place)}</h3><div class="muted">${mine.length} scanned. Scan the next item.</div>` : ''}
+    ${mine.slice(0, 12).map((x, i) => `<div class="recv-row placed"><div class="recv-txt"><b>${esc(x.it.name)}</b><small class="${i === 0 && !bad ? 'ok' : ''}">${esc(x.note)}</small></div><button class="btn" data-fix="${i}">${tag ? 'Undo' : 'Change'}</button></div>`).join('')}`;
   box.querySelectorAll('[data-fix]').forEach((b) => b.onclick = () => {
     const x = mine[b.dataset.fix];
+    if (tag) { saveTags(x.it, [], [place]); PLACED.splice(PLACED.indexOf(x), 1); b.closest('.placed').remove(); return toast('Tag removed'); }
     pickLocation(x.it, () => { if (x.it.location !== place) { PLACED.splice(PLACED.indexOf(x), 1); b.closest('.placed').remove(); } });
   });
   document.getElementById('bc').value = '';
@@ -1166,8 +1273,8 @@ async function found(code) {
     try { r = await api('lookup', { barcode: code }); } catch (e) { toast(e.message, true); resumeScanning(); return; }
   }
   const key = normKey(code), p = r.product, known = !!(p && !p.remembered);
-  const place = stack[stack.length - 1]?.params?.place;
-  if (place) return foundForPlace(code, p, place);
+  const { place, by = 'loc' } = stack[stack.length - 1]?.params || {};
+  if (place) return foundForPlace(code, p, place, by);
   if (p && p.group === 'Frozen') {
     box.innerHTML = `<div class="muted">Barcode ${esc(code)}</div><h3>${esc(p.name)}</h3>
       <div class="empty" style="padding:30px 10px"><div class="big">❄️</div><h3>Frozen items aren't tracked</h3><p>No date needed for this one.</p></div>
@@ -1182,7 +1289,7 @@ async function found(code) {
       : `<h3>${p ? esc(p.name) : 'New item'}</h3><span class="tag-new">${p ? 'Not in the product list · name from an earlier entry' : 'Not in the product list'}</span>
          <div class="field"><label>Item name</label><input id="name" value="${p ? esc(p.name) : ''}" placeholder="What is it?" autocomplete="off"></div>
          <div class="field"><label>Type (sets the discount rules)</label><div class="seg" id="grp">${groups.map(([g, l]) => `<button type="button" data-g="${g}" class="${p?.group === g ? 'on' : ''}">${l}</button>`).join('')}</div></div>`}
-    ${p && S.locs?.length ? '<div id="scanloc" style="margin-top:10px"></div>' : ''}
+    ${p ? '<div id="scanloc" class="scan-tags"></div>' : ''}
     <div class="field"><label>Expiration date</label>${dateEntryHtml()}</div>
     <button type="button" class="add-note" id="addnote">+ Add a note</button>
     <div class="field" id="notefield" hidden><label>Note (optional)</label><input id="note" placeholder="e.g. back stock, top shelf" autocomplete="off"></div>
@@ -1193,8 +1300,11 @@ async function found(code) {
   box.querySelectorAll('#grp [data-g]').forEach((b) => b.onclick = () => { box.querySelectorAll('#grp [data-g]').forEach((x) => x.classList.toggle('on', x === b)); });
   const sl = document.getElementById('scanloc');
   if (sl) {
-    const it = { id: 'scan', key, barcode: code, name: p.name, category: p.category, subcategory: p.subcategory, location: scanLoc(key, p.category, p.subcategory) };
-    const paintLoc = () => { sl.innerHTML = locPill(it); sl.firstChild.onclick = () => pickLocation(it, paintLoc); };
+    const it = { id: 'scan', key, barcode: code, name: p.name, category: p.category, subcategory: p.subcategory, location: scanLoc(key, p.category, p.subcategory), tags: S.scan?.t?.[key] || [] };
+    const paintLoc = () => {
+      sl.innerHTML = locPill(it) + tagPill(it);
+      sl.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => (b.dataset.act === 'loc' ? pickLocation : pickTags)(it, paintLoc));
+    };
     paintLoc();
   }
   const getDate = wireDateEntry(box, () => {});
@@ -1346,7 +1456,7 @@ VIEWS.search = ({ q = '' } = {}) => {
     if (raw !== lastQ) { showAll = false; lastQ = raw; }
     if (raw.length < 2) { res.innerHTML = `<div class="empty" style="grid-column:1/-1"><h3>Find any item</h3><p>Type at least 2 letters of the name, or part of the barcode.</p></div>`; return; }
     const match = (name, key) => isCode ? (normKey(key).includes(normKey(digits) || digits) || normKey(key).includes(digits.replace(/^0+/, ''))) : words.every((w) => String(name).toLowerCase().includes(w));
-    const hits = (items || []).filter((it) => match(it.name, it.key || it.barcode)).slice(0, 40);
+    const hits = (items || []).filter((it) => match(it.name + ' ' + itemTags(it).join(' '), it.key || it.barcode)).slice(0, 40);
     const onFile = new Set((items || []).map((it) => it.key));
     // The full product list has old and discontinued items, so it is only searched when asked.
     const prods = [];
@@ -1425,7 +1535,7 @@ const ADMIN = {
 
   async activity() {
     const [rows, users] = await Promise.all([api('adminLog', { ...rangeDates(A.range), person: A.person, kind: A.kind }), api('adminUsers')]);
-    const kinds = ['Login', 'Logout', 'Scan', 'Add date', 'Discount', 'Sold', 'Freeze', 'Dispose', 'Check', 'Change date', 'Remove', 'Print label', 'Location', 'Note', 'Admin'];
+    const kinds = ['Login', 'Logout', 'Scan', 'Add date', 'Discount', 'Sold', 'Freeze', 'Dispose', 'Check', 'Change date', 'Remove', 'Print label', 'Location', 'Tag', 'Note', 'Admin'];
     body().innerHTML = `${rangeChips(ADMIN.activity)}
       <div class="filters">
         <select id="f-person"><option value="">Everyone</option>${users.map((u) => `<option ${A.person === u.name ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>
