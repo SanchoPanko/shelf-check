@@ -1,6 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '4.0'; // see CHANGELOG.md
-const MIN_SCRIPT = '4.0'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '4.1'; // see CHANGELOG.md
+const MIN_SCRIPT = '4.1'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 // Open the app with ?test=1 to use the test version of the script (config.js testApiUrl); everyone else uses apiUrl.
 const TEST = /[?&]test=1\b/.test(location.search) && !!CFG.testApiUrl;
@@ -25,6 +25,7 @@ const daysLabel = (d) => d === null ? ['?', 'no date'] : d < 0 ? [Math.abs(d), M
 const tierClass = (p) => p ? 't' + p : 'tfd';
 
 const I = {
+  pin: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s7-6.6 7-12a7 7 0 1 0-14 0c0 5.4 7 12 7 12Z"/><circle cx="12" cy="10" r="2.6"/></svg>',
   print: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6z"/></svg>',
   tag: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>',
   scan: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>',
@@ -108,6 +109,7 @@ async function flush() {
 }
 function onSent(e, res) {
   S.homeStale = true;
+  if (!outbox.length && (onView('location') || onView('locations'))) loadPlaces();
   if (e.action === 'addItem') {
     const b = S.scan?.b[e.meta.key]?.find((x) => x[0] === e.meta.tmp);
     if (b && res?.id) { b[0] = res.id; storeScan(); }
@@ -118,7 +120,7 @@ function onFailed(e, err) {
   if (e.meta.id) { GONE.delete(e.meta.id); GONE.delete((e.meta.ck || '') + '|' + e.meta.id); }
   Object.keys(LISTS).forEach((k) => delete LISTS[k]);
   toast(`Not saved: ${e.meta.label || 'an item'}. ${err.message}`, true, 7000);
-  if (e.action === 'addItem') loadScanData(true);
+  if (e.action === 'addItem' || e.action === 'setLocation') loadScanData(true);
   if (e.meta.recv) { delete RECV.days[e.meta.recv]; if (onView('received')) VIEWS.received(); }
 }
 function paintOutbox() {
@@ -285,14 +287,16 @@ VIEWS.login = ({ msg = '' } = {}) => {
 // Home numbers: shown right away from memory, refreshed quietly in the background.
 let homeLoad = null;
 function refreshHome() {
-  if (!homeLoad) homeLoad = api('home').then((h) => { S.home = h; S.homeAt = Date.now(); S.homeStale = false; seedLists(); return h; })
+  if (!homeLoad) homeLoad = api('home').then((h) => { S.home = h; S.homeAt = Date.now(); S.homeStale = false; S.locs = h.locations || []; seedLists(); return h; })
     .finally(() => { homeLoad = null; });
   return homeLoad;
 }
 // After the home numbers load, fetch every list once in the background so opening any list is instant.
 function seedLists() {
+  const waiting = outbox.length;
   apiCall('list', { kind: 'all' }).then((all) => {
     const by = (f) => all.filter(f).sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999));
+    LISTS.all = all; if (!waiting && !outbox.length) PLACE.done.clear();
     LISTS.expired = by((it) => it.expired);
     LISTS.nodate = by((it) => it.daysLeft === null);
     LISTS.noqty = by((it) => it.qty === null && !it.expired && it.daysLeft !== null);
@@ -350,6 +354,10 @@ VIEWS.home = async ({ refresh = false } = {}) => {
         <button class="side-card wide recv" data-go="received">
           <span class="ico">${I.truck}</span>
           <span class="txt"><b>Received deliveries</b><small>Get today's received items from the register and add their dates, vendor by vendor</small></span></button>
+        <button class="side-card wide recv places" data-go="locations">
+          <span class="ico">${I.pin}</span>
+          <span class="txt"><b>Check by location</b><small>All the dates to check, grouped by where the items are in the store</small></span>
+          ${h.toCheck ? `<span class="count">${h.toCheck}</span>` : ''}</button>
         ${h.nodate ? `<button class="tile nodate big" data-go="list" data-params='{"kind":"nodate"}' style="min-height:150px">
           <span class="ico">${I.cal}</span><span class="count">${h.nodate}</span>
           <h2>Dates to fix</h2><p>Items with a missing or unreadable expiration date</p></button>` : ''}
@@ -534,18 +542,125 @@ function itemCard(it, kind, tier, i) {
       : kind === 'noqty'
         ? `<div class="qty-line">${stepper('q_' + esc(it.id), 1)}<button class="btn primary" style="background:var(--accent)" data-act="setqty" data-id="${esc(it.id)}">Save</button></div>`
         : `<button class="btn primary" style="background:var(--accent)" data-act="redate" data-id="${esc(it.id)}">Set date</button>`;
-  return `<article class="item" style="animation-delay:${Math.min(i, 12) * 30}ms">
+  return `<article class="item ${kind === 'tier' ? 't' + tier : kind === 'expired' ? 'tfd' : ''}" style="animation-delay:${Math.min(i, 12) * 30}ms">
     <div class="item-top">
       <div style="flex:1"><div class="item-name">${esc(it.name)}</div>
         <div class="item-meta">${esc([it.category, it.subcategory].filter(Boolean).join(' · ') || it.group)} · ${esc(niceDate(it.expiry))}</div></div>
       <div class="days"><b>${num}</b><small>${unit}</small></div>
     </div>
     <div class="price-row">${priceRow}${it.qty != null ? `<span class="pill">Qty ${it.qty}</span>` : ''}
-      ${it.discount ? `<span class="pill ${kind === 'discounted' ? 'on' : ''}">${kind === 'discounted' ? 'On' : 'Already'} ${it.discount}% off</span>` : ''}${it.notes ? `<span class="pill">${esc(it.notes.slice(0, 40))}</span>` : ''}${['tier', 'discounted', 'ok'].includes(kind) && labelPct(it, kind) ? `<button class="print-btn" data-act="print" data-id="${esc(it.id)}">${I.print}<span>Print label</span></button>` : ''}</div>
+      ${it.discount ? `<span class="pill ${kind === 'discounted' ? 'on' : ''}">${kind === 'discounted' ? 'On' : 'Already'} ${it.discount}% off</span>` : ''}${it.notes ? `<span class="pill">${esc(it.notes.slice(0, 40))}</span>` : ''}${locPill(it)}${['tier', 'discounted', 'ok'].includes(kind) && labelPct(it, kind) ? `<button class="print-btn" data-act="print" data-id="${esc(it.id)}">${I.print}<span>Print label</span></button>` : ''}</div>
     <div class="actions">${buttons}<button class="btn" data-act="more" data-id="${esc(it.id)}" aria-label="More">${I.dots}</button></div>
     <div class="card-foot"><div>${it.received ? `Received ${esc(niceDate(it.received))}` : ''}</div><div>${it.lastChecked ? `Last checked ${esc(checkedWhen(it.lastChecked))}${it.checkedBy ? ' by ' + esc(it.checkedBy) : ''}` : ''}</div></div>
   </article>`;
 }
+
+// ---------- locations: where an item is kept in the store ----------
+const PLACE = { all: false, done: new Set() };   // all: every date instead of only the ones to check; done: handled here, until the fresh list arrives
+const kindOf = (it) => it.expired ? 'expired' : it.daysLeft === null ? 'nodate' : it.tier && it.discount < it.tier ? 'tier' : 'ok';
+/** Like kindOf, plus "needs quantity" and "on discount": what has to be done when someone stands in front of the item. */
+const placeKind = (it) => { const k = kindOf(it); return k !== 'ok' ? k : it.qty == null ? 'noqty' : it.discount > 0 ? 'discounted' : 'ok'; };
+const toCheck = (it) => !['ok', 'discounted'].includes(placeKind(it));
+/** A location picked on this iPad that the server does not have yet. */
+const pendingLoc = (key) => { const e = outbox.filter((x) => x.action === 'setLocation' && x.meta.key === key).pop(); return e ? e.meta.loc : null; };
+const deptLoc = (key, cat, sub) => { const p = S.scan?.p[key]; return S.scan?.ld?.[(p ? p[1] : cat || '') + '|' + (p ? p[2] : sub || '')] || ''; };
+const locOf = (it) => pendingLoc(it.key) ?? (it.location || '');
+const scanLoc = (key, cat, sub) => pendingLoc(key) ?? (S.scan?.l?.[key] || deptLoc(key, cat, sub));
+const locPill = (it) => !S.locs?.length ? '' : `<button type="button" class="pill loc-pill ${locOf(it) ? '' : 'none'}" data-act="loc" data-id="${esc(it.id)}">${I.pin}<span>${esc(locOf(it) || 'Set location')}</span></button>`;
+
+/** Saves the location of an item. It goes for every date of that item. loc '' = back to its department's location. */
+function saveLocation(it, loc) {
+  const shown = loc || deptLoc(it.key, it.category, it.subcategory);
+  if (S.scan) { S.scan.l = S.scan.l || {}; if (loc) S.scan.l[it.key] = loc; else delete S.scan.l[it.key]; storeScan(); }
+  Object.values(LISTS).forEach((l) => l.forEach((x) => { if (x.key === it.key) x.location = shown; }));
+  it.location = shown;
+  queue('setLocation', { barcode: it.barcode, name: it.name, location: loc }, { label: it.name, key: it.key, loc: shown });
+}
+function pickLocation(it, done) {
+  const now = locOf(it), own = S.scan?.l?.[it.key], dept = deptLoc(it.key, it.category, it.subcategory);
+  const sh = openSheet(`<h3>Where is it kept?</h3><div class="muted">${esc(it.name)}</div>
+    <div class="loc-grid">${S.locs.map((l, i) => `<button type="button" class="btn ${l === now ? 'accent' : ''}" data-loc="${i}">${esc(l)}</button>`).join('')}</div>
+    <div class="row">${own ? `<button class="btn" id="locclear">${dept ? `Same as its department (${esc(dept)})` : 'No location'}</button>` : ''}<button class="btn" id="cancel">Cancel</button></div>`);
+  const set = (loc) => { closeSheet(); saveLocation(it, loc); toast(it.location ? `${it.name}: ${it.location}` : 'Location removed'); done(); };
+  sh.querySelectorAll('[data-loc]').forEach((b) => b.onclick = () => set(S.locs[b.dataset.loc]));
+  sh.querySelector('#cancel').onclick = closeSheet;
+  const c = sh.querySelector('#locclear'); if (c) c.onclick = () => set('');
+}
+
+/** Reads every open date again and repaints the location screens. */
+let placeLoad = null;
+function loadPlaces() {
+  if (placeLoad) { PLACE.again = true; return placeLoad; }   // something was saved meanwhile: read once more after this one
+  const sent = outbox.length;
+  placeLoad = api('list', { kind: 'all' }).then((l) => { LISTS.all = l; if (!sent && !outbox.length) PLACE.done.clear(); paintPlaces(); })
+    .catch((e) => { if (e.auth) return; toast(e.offline && LISTS.all ? 'No Wi-Fi · showing the last list' : e.message, true); if (!LISTS.all) { const l = app.querySelector('.recv-list, .list'); if (l && (onView('locations') || onView('location'))) l.innerHTML = '<div class="empty"><h3>Couldn\u2019t load the dates</h3><p>Go back and try again.</p></div>'; } })
+    .finally(() => { placeLoad = null; if (PLACE.again) { PLACE.again = false; if (S.token) loadPlaces(); } });
+  return placeLoad;
+}
+function paintPlaces() {
+  const top = stack[stack.length - 1];
+  // Never repaint under someone typing a count.
+  if (!top || sheetRoot.innerHTML || (document.activeElement?.tagName === 'INPUT' && app.contains(document.activeElement))) return;
+  if (top.view === 'locations') VIEWS.locations({ fresh: true });
+  else if (top.view === 'location') PLACE.draw?.();
+}
+const placeItems = () => (LISTS.all || []).filter((it) => !GONE.has(it.id) && !PLACE.done.has(it.id));
+
+VIEWS.locations = ({ fresh = false } = {}) => {
+  const locs = S.locs || [], y = window.scrollY;
+  if (!locs.length) {
+    render(`${topbar('Check by location', 'No locations yet')}<div class="empty"><h3>Add your store locations first</h3>
+      <p>${isManager() ? 'For example Aisle 1, Dairy fridge, Freezer. Then pick where each department is kept.' : 'A manager can add them in Admin › Locations.'}</p>
+      ${isManager() ? `<button class="btn accent" data-go="admin" data-params='{"tab":"locations"}'>Add locations</button>` : ''}</div>`);
+    return;
+  }
+  const all = LISTS.all ? placeItems() : null, due = all ? all.filter(toCheck).length : 0;
+  const row = (name) => {
+    const own = all.filter((it) => locOf(it) === name), n = own.filter(toCheck).length, old = own.filter((it) => placeKind(it) === 'expired').length;
+    if (!name && !own.length) return '';
+    return `<button class="panel recv-vendor recv-head ${name ? '' : 'noloc'}" data-place="${esc(name)}">
+      <span class="grow"><b>${esc(name || 'No location yet')}</b><small>${own.length} date${own.length === 1 ? '' : 's'} on file${old ? ` · ${old} to freeze or dispose` : ''}</small></span>
+      <span class="recv-left ${n ? '' : 'zero'}">${n ? `${n} to check` : '✓ Done'}</span><span class="recv-arrow side">${I.back}</span></button>`;
+  };
+  render(`${topbar('Check by location', all ? `${due} date${due === 1 ? '' : 's'} to check` : 'Loading…')}
+    <div class="recv-list">${all ? locs.map(row).join('') + row('') : '<div class="skeleton" style="height:76px"></div>'.repeat(5)}</div>
+    <p class="hint">To check: discounts to put on, items to freeze or dispose, dates to fix and dates that need a count.</p>`);
+  if (fresh) window.scrollTo(0, y);
+  app.querySelectorAll('[data-place]').forEach((b) => b.onclick = () => { PLACE.all = false; go('location', { name: b.dataset.place }); });
+  if (!fresh) loadPlaces();
+};
+
+VIEWS.location = ({ name = '' } = {}) => {
+  render(`${topbar(name || 'No location yet', '&nbsp;', { right: name ? `<button class="chip admin-chip" id="placescan">${I.scan}<span>Scan items into here</span></button>` : '' })}
+    <div class="seg" id="placeseg"><button type="button" data-all="0">To check</button><button type="button" data-all="1">All dates</button></div>
+    <div class="list"></div>`);
+  const list = app.querySelector('.list'), sub = app.querySelector('.topbar .sub');
+  const draw = PLACE.draw = () => {
+    if (!document.body.contains(list)) return;
+    app.querySelectorAll('#placeseg button').forEach((b) => b.classList.toggle('on', (b.dataset.all === '1') === PLACE.all));
+    if (!LISTS.all) { list.innerHTML = '<div class="skeleton"></div>'.repeat(4); return; }
+    // Counts typed but not saved yet stay as they are.
+    const typed = [...list.querySelectorAll('input[id^="q_"]')].filter((i) => i.value !== i.defaultValue).map((i) => [i.id, i.value]);
+    const own = placeItems().filter((it) => locOf(it) === name), due = own.filter(toCheck);
+    const items = (PLACE.all ? own : due).slice().sort((a, b) => (a.daysLeft ?? -9999) - (b.daysLeft ?? -9999));
+    sub.textContent = `${due.length} to check · ${own.length} date${own.length === 1 ? '' : 's'} on file`;
+    list.innerHTML = items.map((it, i) => itemCard(it, placeKind(it), it.tier, i)).join('')
+      || `<div class="empty" style="grid-column:1/-1"><div class="big">✓</div><h3>${own.length ? 'All checked here' : 'Nothing here yet'}</h3><p>${own.length ? 'No dates need anything in this location right now.' : 'No dates on file for this location.'}</p></div>`;
+    typed.forEach(([id, v]) => { const i = document.getElementById(id); if (i) i.value = v; });
+    wireSteppers(list);
+    list.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => {
+      const it = items.find((x) => x.id === b.dataset.id);
+      itemAction(b.dataset.act, it, it.tier, (removed) => {
+        if (!removed) return draw();
+        PLACE.done.add(it.id);
+        b.closest('.item').classList.add('leaving'); setTimeout(draw, 280);
+      }, placeKind(it));
+    });
+  };
+  app.querySelectorAll('#placeseg button').forEach((b) => b.onclick = () => { PLACE.all = b.dataset.all === '1'; draw(); });
+  const ps = document.getElementById('placescan'); if (ps) ps.onclick = () => go('scan', { place: name });
+  draw(); loadPlaces();
+};
 
 // ---------- action sheets ----------
 function openSheet(html) {
@@ -631,6 +746,7 @@ function itemAction(act, it, tier, done, ck = '') {
     it.printedAt = Date.now();
     return printLabel(it, labelPct(it, ck));
   }
+  if (act === 'loc') return pickLocation(it, () => done(false));
   if (act === 'setqty') {
     const q = document.getElementById('q_' + it.id)?.value;
     if (q === '' || q == null) return toast('Enter how many', true);
@@ -730,9 +846,9 @@ function beep() {
   } catch (e) {}
 }
 
-VIEWS.scan = ({ code = '' } = {}) => {
+VIEWS.scan = ({ code = '', place = '' } = {}) => {
   loadScanData();
-  render(`${topbar('Register new date', 'Scan a barcode or type it in', {})}
+  render(`${place ? topbar('Items in ' + place, 'Scan each item that is kept here') : topbar('Register new date', 'Scan a barcode or type it in', {})}
     <div class="scan-grid">
       <div>
         <div class="camera" id="cam"><video id="video" playsinline muted></video><div class="frame"></div>
@@ -740,7 +856,7 @@ VIEWS.scan = ({ code = '' } = {}) => {
           <button type="button" class="cam-restart" id="camrestart">${I.refresh}<span>Restart camera</span></button></div>
         <form class="manual" id="manual"><input id="bc" inputmode="numeric" placeholder="Or type / scan with a scanner gun" autocomplete="off"><button class="btn accent" style="height:54px">Look up</button></form>
       </div>
-      <div class="panel placeholder-panel" id="result">Point the camera at a barcode.<br>The item will appear here.</div>
+      <div class="panel placeholder-panel" id="result">Point the camera at a barcode.<br>${place ? `Each item you scan is saved in <b>${esc(place)}</b>.` : 'The item will appear here.'}</div>
     </div>`);
   document.getElementById('manual').onsubmit = (e) => {
     e.preventDefault();
@@ -861,7 +977,7 @@ const SCAN_KEY = 'shelfcheck-products';
 function storeScan() { try { localStorage.setItem(SCAN_KEY, JSON.stringify(S.scan)); } catch (e) {} }
 function loadScanData(force) {
   if (!S.scan) { try { S.scan = JSON.parse(localStorage.getItem(SCAN_KEY) || 'null'); } catch (e) {} }
-  if (!force && S.scan && Date.now() - S.scan.at < 10 * 60000) return Promise.resolve(S.scan);
+  if (!force && S.scan?.l && Date.now() - S.scan.at < 10 * 60000) return Promise.resolve(S.scan);
   if (scanLoad) return scanLoad;
   // No progress bar: this runs quietly in the background.
   scanLoad = apiCall('scanData', {}).then((d) => { if (S.token) { S.scan = { ...d, at: Date.now() }; storeScan(); } return S.scan; })
@@ -1018,6 +1134,29 @@ window.addEventListener('keydown', (e) => {
   }, 150);
 }, true);
 
+/** Scanning items into a location: each scan is saved right away, the next one can follow. */
+const PLACED = [];
+function foundForPlace(code, p, place) {
+  const box = document.getElementById('result'), key = normKey(code);
+  const bad = !p ? 'Not in the product list. Register a date for it first.' : p.group === 'Frozen' ? 'Frozen items are not tracked.' : '';
+  if (!bad) {
+    const it = { key, barcode: code, name: p.name, category: p.category, subcategory: p.subcategory }, was = scanLoc(key, p.category, p.subcategory);
+    if (was !== place) saveLocation(it, place);
+    const i = PLACED.findIndex((x) => x.it.key === key && x.place === place); if (i >= 0) PLACED.splice(i, 1);
+    PLACED.unshift({ it, place, note: was === place ? 'Already here' : was ? 'Moved from ' + was : 'Saved here' });
+  }
+  const mine = PLACED.filter((x) => x.place === place);
+  box.innerHTML = `${bad ? `<h3>${esc(p?.name || 'Barcode ' + code)}</h3><p class="muted">${bad}</p>` : ''}
+    ${mine.length ? `<h3>In ${esc(place)}</h3><div class="muted">${mine.length} scanned. Scan the next item.</div>` : ''}
+    ${mine.slice(0, 12).map((x, i) => `<div class="recv-row placed"><div class="recv-txt"><b>${esc(x.it.name)}</b><small class="${i === 0 && !bad ? 'ok' : ''}">${esc(x.note)}</small></div><button class="btn" data-fix="${i}">Change</button></div>`).join('')}`;
+  box.querySelectorAll('[data-fix]').forEach((b) => b.onclick = () => {
+    const x = mine[b.dataset.fix];
+    pickLocation(x.it, () => { if (x.it.location !== place) { PLACED.splice(PLACED.indexOf(x), 1); b.closest('.placed').remove(); } });
+  });
+  document.getElementById('bc').value = '';
+  resumeScanning();
+}
+
 async function found(code) {
   const box = document.getElementById('result');
   box.className = 'panel';
@@ -1027,6 +1166,8 @@ async function found(code) {
     try { r = await api('lookup', { barcode: code }); } catch (e) { toast(e.message, true); resumeScanning(); return; }
   }
   const key = normKey(code), p = r.product, known = !!(p && !p.remembered);
+  const place = stack[stack.length - 1]?.params?.place;
+  if (place) return foundForPlace(code, p, place);
   if (p && p.group === 'Frozen') {
     box.innerHTML = `<div class="muted">Barcode ${esc(code)}</div><h3>${esc(p.name)}</h3>
       <div class="empty" style="padding:30px 10px"><div class="big">❄️</div><h3>Frozen items aren't tracked</h3><p>No date needed for this one.</p></div>
@@ -1041,6 +1182,7 @@ async function found(code) {
       : `<h3>${p ? esc(p.name) : 'New item'}</h3><span class="tag-new">${p ? 'Not in the product list · name from an earlier entry' : 'Not in the product list'}</span>
          <div class="field"><label>Item name</label><input id="name" value="${p ? esc(p.name) : ''}" placeholder="What is it?" autocomplete="off"></div>
          <div class="field"><label>Type (sets the discount rules)</label><div class="seg" id="grp">${groups.map(([g, l]) => `<button type="button" data-g="${g}" class="${p?.group === g ? 'on' : ''}">${l}</button>`).join('')}</div></div>`}
+    ${p && S.locs?.length ? '<div id="scanloc" style="margin-top:10px"></div>' : ''}
     <div class="field"><label>Expiration date</label>${dateEntryHtml()}</div>
     <button type="button" class="add-note" id="addnote">+ Add a note</button>
     <div class="field" id="notefield" hidden><label>Note (optional)</label><input id="note" placeholder="e.g. back stock, top shelf" autocomplete="off"></div>
@@ -1049,6 +1191,12 @@ async function found(code) {
       <button class="btn accent wide" id="save" style="flex:1">Save & scan next</button></div>`;
   document.getElementById('addnote').onclick = (e) => { e.target.hidden = true; const f = document.getElementById('notefield'); f.hidden = false; f.querySelector('input').focus(); };
   box.querySelectorAll('#grp [data-g]').forEach((b) => b.onclick = () => { box.querySelectorAll('#grp [data-g]').forEach((x) => x.classList.toggle('on', x === b)); });
+  const sl = document.getElementById('scanloc');
+  if (sl) {
+    const it = { id: 'scan', key, barcode: code, name: p.name, category: p.category, subcategory: p.subcategory, location: scanLoc(key, p.category, p.subcategory) };
+    const paintLoc = () => { sl.innerHTML = locPill(it); sl.firstChild.onclick = () => pickLocation(it, paintLoc); };
+    paintLoc();
+  }
   const getDate = wireDateEntry(box, () => {});
   document.getElementById('skip').onclick = reset;
   document.getElementById('save').onclick = () => {
@@ -1191,7 +1339,6 @@ VIEWS.search = ({ q = '' } = {}) => {
   const input = document.getElementById('q'), res = document.getElementById('res');
   input.focus();
   let items = null, t, showAll = false, lastQ = '';
-  const kindOf = (it) => it.expired ? 'expired' : it.daysLeft === null ? 'nodate' : it.tier && it.discount < it.tier ? 'tier' : 'ok';
   const draw = () => {
     const raw = input.value.trim(), words = raw.toLowerCase().split(/\s+/).filter(Boolean), digits = raw.replace(/\D/g, '');
     const isCode = digits.length >= 4 && digits.length === raw.replace(/\s/g, '').length;
@@ -1234,7 +1381,7 @@ VIEWS.search = ({ q = '' } = {}) => {
 
 // ---------- admin (managers only) ----------
 const isManager = () => String(S.user?.role || '').toLowerCase() === 'manager';
-const ADMIN_TABS = [['overview', 'Overview'], ['activity', 'Activity'], ['staff', 'Staff'], ['notes', 'Notes'], ['rules', 'Discount rules'], ['settings', 'Settings']];
+const ADMIN_TABS = [['overview', 'Overview'], ['activity', 'Activity'], ['staff', 'Staff'], ['notes', 'Notes'], ['rules', 'Discount rules'], ['locations', 'Locations'], ['settings', 'Settings']];
 const RANGES = [['today', 'Today', 0], ['7', 'Last 7 days', 6], ['30', 'Last 30 days', 29]];
 const rangeDates = (r) => { const n = (RANGES.find((x) => x[0] === r) || RANGES[0])[2]; return { from: addDays(-n), to: addDays(0) }; };
 const A = { range: 'today', person: '', kind: '' };
@@ -1278,7 +1425,7 @@ const ADMIN = {
 
   async activity() {
     const [rows, users] = await Promise.all([api('adminLog', { ...rangeDates(A.range), person: A.person, kind: A.kind }), api('adminUsers')]);
-    const kinds = ['Login', 'Logout', 'Scan', 'Add date', 'Discount', 'Sold', 'Freeze', 'Dispose', 'Check', 'Change date', 'Remove', 'Print label', 'Note', 'Admin'];
+    const kinds = ['Login', 'Logout', 'Scan', 'Add date', 'Discount', 'Sold', 'Freeze', 'Dispose', 'Check', 'Change date', 'Remove', 'Print label', 'Location', 'Note', 'Admin'];
     body().innerHTML = `${rangeChips(ADMIN.activity)}
       <div class="filters">
         <select id="f-person"><option value="">Everyone</option>${users.map((u) => `<option ${A.person === u.name ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>
@@ -1393,6 +1540,78 @@ const ADMIN = {
         const n = await api('adminSaveDepartments', { changes });
         body().querySelectorAll('select[data-dept]').forEach((s) => { s.dataset.was = s.value; });
         toast(n === 1 ? '1 department saved' : n + ' departments saved'); S.home = null; if (S.scan) S.scan.at = 0; Object.keys(LISTS).forEach((k) => delete LISTS[k]);
+      } catch (er) { toast(er.message, true); }
+      e.target.disabled = false;
+    };
+  },
+
+  async locations(given) {
+    const r = given || await api('adminLocations');
+    if (!body()) return;
+    const rows = r.locations.map((l) => ({ was: l.name, name: l.name, count: l.count })), removed = [];
+    S.locs = r.locations.map((l) => l.name);
+    const cats = [];
+    r.depts.forEach((d) => { let c = cats.find((x) => x.name === d.category); if (!c) cats.push(c = { name: d.category, list: [] }); c.list.push(d); });
+    const opts = (on) => `<option value="">No location</option>${S.locs.map((l) => `<option ${l === on ? 'selected' : ''}>${esc(l)}</option>`).join('')}`;
+    body().innerHTML = `<div class="panel"><h3>Store locations</h3>
+        <div class="muted">In the order people walk the store. "Check by location" shows them in this order.</div>
+        <div id="locrows"></div>
+        <form class="loc-add" id="locadd"><input id="locnew" maxlength="40" placeholder="New location, e.g. Aisle 1" autocomplete="off"><button class="btn">Add</button></form>
+        <div style="margin-top:18px"><button class="btn accent wide" id="savelocs">Save locations</button></div></div>
+      ${S.locs.length ? `<div class="panel" style="margin-top:22px"><h3>Where is each department kept?</h3>
+        <div class="muted">Every item follows its department. For an item kept somewhere else, tap the location on its card, or open the location and use "Scan items into here". ${r.none ? `${r.none} product${r.none === 1 ? ' has' : 's have'} no location yet.` : ''}</div>
+        ${cats.map((c) => `<div class="dept-cat"><div class="dept-row all"><span class="dept-cat-name">${esc(c.name)}</span>
+            ${c.list.length > 1 ? `<select data-cat="${esc(c.name)}"><option value="-">Set all…</option>${opts(null)}</select>` : ''}</div>
+          ${c.list.map((d) => `<div class="dept-row"><span class="dept-name">${esc(d.sub || c.name)} <small>${d.count}</small></span>
+            <select data-dept="${esc(d.key)}" data-was="${esc(d.location)}" data-in="${esc(c.name)}">${opts(d.location)}</select></div>`).join('')}</div>`).join('')}
+        <div style="margin-top:18px"><button class="btn accent wide" id="savedl">Save departments</button></div></div>` : ''}`;
+    const box = document.getElementById('locrows');
+    const paint = () => {
+      box.innerHTML = rows.map((l, i) => `<div class="loc-row"><input value="${esc(l.name)}" maxlength="40" data-n="${i}" aria-label="Location name"><small>${l.was ? `${l.count} item${l.count === 1 ? '' : 's'}` : 'new'}</small>
+        <button class="btn" data-up="${i}" ${i ? '' : 'disabled'} aria-label="Move up">↑</button><button class="btn" data-down="${i}" ${i < rows.length - 1 ? '' : 'disabled'} aria-label="Move down">↓</button>
+        <button class="btn" data-del="${i}">Remove</button></div>`).join('') || '<div class="muted" style="margin-top:14px">No locations yet. Add the first one below.</div>';
+      box.querySelectorAll('[data-n]').forEach((x) => x.oninput = () => { rows[x.dataset.n].name = x.value; });
+      const swap = (i, j) => { [rows[i], rows[j]] = [rows[j], rows[i]]; paint(); };
+      box.querySelectorAll('[data-up]').forEach((b) => b.onclick = () => swap(+b.dataset.up, +b.dataset.up - 1));
+      box.querySelectorAll('[data-down]').forEach((b) => b.onclick = () => swap(+b.dataset.down, +b.dataset.down + 1));
+      box.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => {
+        const l = rows[b.dataset.del];
+        if (l.was && l.count && !b.classList.contains('confirm')) { b.classList.add('confirm', 'danger'); b.textContent = 'Tap again'; return; }
+        if (l.was) removed.push(l.was);
+        rows.splice(b.dataset.del, 1); paint();
+      });
+    };
+    paint();
+    const add = () => {
+      const i = document.getElementById('locnew'), v = i.value.trim();
+      if (!v) return true;
+      if (rows.some((l) => l.name.trim().toLowerCase() === v.toLowerCase())) { toast('That location is already on the list', true); return false; }
+      rows.push({ was: '', name: v, count: 0 }); i.value = ''; paint(); return true;
+    };
+    document.getElementById('locadd').onsubmit = (e) => { e.preventDefault(); add(); document.getElementById('locnew').focus(); };
+    const deptChanges = () => { const ch = {}; body().querySelectorAll('select[data-dept]').forEach((s) => { if (s.value !== s.dataset.was) ch[s.dataset.dept] = s.value; }); return ch; };
+    const changed = () => { S.home = null; if (S.scan) S.scan.at = 0; Object.keys(LISTS).forEach((k) => delete LISTS[k]); };
+    document.getElementById('savelocs').onclick = async (e) => {
+      if (!add()) return;
+      if (Object.keys(deptChanges()).length) return toast('Save the departments below first', true);
+      e.target.disabled = true;
+      try { const res = await api('adminSaveLocations', { locations: rows.map(({ was, name }) => ({ was, name })), removed }); changed(); toast('Locations saved'); return ADMIN.locations(res); }
+      catch (er) { toast(er.message, true); }
+      e.target.disabled = false;
+    };
+    body().querySelectorAll('select[data-cat]').forEach((c) => c.onchange = () => {
+      if (c.value !== '-') body().querySelectorAll('select[data-dept]').forEach((s) => { if (s.dataset.in === c.dataset.cat) s.value = c.value; });
+      c.value = '-';
+    });
+    const dl = document.getElementById('savedl');
+    if (dl) dl.onclick = async (e) => {
+      const changes = deptChanges(), n = Object.keys(changes).length;
+      if (!n) return toast('Nothing changed');
+      e.target.disabled = true;
+      try {
+        await api('adminSaveDeptLocations', { changes });
+        body()?.querySelectorAll('select[data-dept]').forEach((s) => { if (changes[s.dataset.dept] !== undefined) s.dataset.was = changes[s.dataset.dept]; });
+        changed(); toast(n === 1 ? '1 department saved' : n + ' departments saved');
       } catch (er) { toast(er.message, true); }
       e.target.disabled = false;
     };

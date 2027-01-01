@@ -44,6 +44,12 @@
     { id: 'n1', text: 'Check the yogurt fridge first, delivery came in late.', from: 'Manager', created: todayIso() },
     { id: 'n2', text: 'Re-face the cheese section after discounting.', from: 'Getulio', created: todayIso() }
   ];
+  let locs = ['Aisle 1', 'Aisle 2', 'Dairy fridge', 'Meat fridge'];
+  const itemLoc = { '28400090858': 'Aisle 2' }, deptLoc = { 'Chilled|Cheese': 'Dairy fridge', 'Chilled|Milk & Cream': 'Dairy fridge', 'Chilled|Yogurt & Cultured Milk': 'Dairy fridge', 'Groceries|Breakfast Cereal & Oatmeal': 'Aisle 1', 'Groceries|Soups': 'Aisle 1' };
+  const locOf = (k, p) => itemLoc[k] || deptLoc[p[1] + '|' + p[2]] || '';
+  const adminLocs = () => ({ locations: locs.map((name) => ({ name, count: Object.entries(products).filter(([k, p]) => p[3] !== 'Frozen' && locOf(k, p) === name).length })),
+    none: Object.entries(products).filter(([k, p]) => p[3] !== 'Frozen' && !locOf(k, p)).length,
+    depts: [...new Set(Object.values(products).filter((p) => p[1] && p[3] !== 'Frozen').map((p) => p[1] + '|' + p[2]))].sort().map((key) => ({ key, category: key.split('|')[0], sub: key.split('|')[1], count: Object.values(products).filter((p) => p[1] + '|' + p[2] === key).length, location: deptLoc[key] || '' })) });
   let checked = new Set();
   const noDate = new Set(['39000045049']);
   const deliveries = { 'Commissary Chill CASES': [['70470003016', 6], ['894700010267', 12]], 'Commissary Chill SINGLES': [['46100400272', 3], ['34500151191', 4]],
@@ -57,7 +63,7 @@
       if (dl <= tiers[g].fd) expired = true;
       tiers[g].steps.forEach(([pct, d]) => { if (dl <= d && pct > tier) tier = pct; });
     }
-    return { ...it, received: it.received || addDays(-7), name: p[0], category: p[1], subcategory: p[2], group: g, price: p[4], daysLeft: dl, tier, expired, lastChecked: it.lastChecked || (it.discount ? addDays(-3) : ''), checkedBy: it.checkedBy || (it.discount ? 'Ana' : ''), checkedTs: it.checkedTs || (it.discount ? Date.now() - 3 * day : 0) };
+    return { ...it, received: it.received || addDays(-7), name: p[0], category: p[1], subcategory: p[2], location: locOf(it.key, p), group: g, price: p[4], daysLeft: dl, tier, expired, lastChecked: it.lastChecked || (it.discount ? addDays(-3) : ''), checkedBy: it.checkedBy || (it.discount ? 'Ana' : ''), checkedTs: it.checkedTs || (it.discount ? Date.now() - 3 * day : 0) };
   }
   const recountGroups = () => {
     const by = {};
@@ -78,7 +84,7 @@
       else if (it.expired) expired++;
       else if (it.tier && it.discount < it.tier) t[it.tier]++;
     });
-    return { tiers: t, needsDiscount: t[10] + t[20] + t[40] + t[50], expired, nodate, recount: recountGroups().length, noqty: active().filter(needsQty).length, onDiscount: active().filter((i) => i.discount > 0 && !i.expired).length, tracked: active().length, checkedToday: checked.size, notes, store: 'Demo Store', productSync: { ok: true, at: new Date(new Date().setHours(3, 2, 0, 0)).toISOString(), read: 12, added: 3, updated: 9 } };
+    return { locations: locs, toCheck: active().filter((i) => i.daysLeft === null || i.expired || (i.tier && i.discount < i.tier) || needsQty(i)).length, tiers: t, needsDiscount: t[10] + t[20] + t[40] + t[50], expired, nodate, recount: recountGroups().length, noqty: active().filter(needsQty).length, onDiscount: active().filter((i) => i.discount > 0 && !i.expired).length, tracked: active().length, checkedToday: checked.size, notes, store: 'Demo Store', productSync: { ok: true, at: new Date(new Date().setHours(3, 2, 0, 0)).toISOString(), read: 12, added: 3, updated: 9 } };
   }
   const wait = (v) => new Promise((r) => setTimeout(() => r(v), 250));
   let users = [
@@ -103,7 +109,7 @@
     async call(action, req) {
       const user = { name: 'Demo User', role: 'Manager' };
       switch (action) {
-        case 'info': return wait({ store: 'Demo Store', version: '4.0' });
+        case 'info': return wait({ store: 'Demo Store', version: '4.1' });
         case 'login':
           if (String(req.pin) !== '1234') { await wait(); throw new Error('PIN not recognized (demo PIN is 1234)'); }
           return wait({ token: 'demo', user, autoLock: 5, home: home(user) });
@@ -134,7 +140,7 @@
           const p = {}, b = {};
           Object.entries(products).forEach(([k, v]) => { p[k] = [v[0], v[1], v[2], code[v[3]] || 'D', v[4]]; });
           active().forEach((i) => (b[i.key] = b[i.key] || []).push([i.id, i.expiry, i.qty, i.received]));
-          return wait({ p, u: {}, b });
+          return wait({ p, u: {}, b, l: { ...itemLoc }, ld: { ...deptLoc } });
         }
         case 'lookup': {
           const key = String(req.barcode).replace(/\D/g, '').replace(/^0+/, '');
@@ -148,6 +154,14 @@
           const p = products[k], own = items.filter((i) => i.key === k && i.status === 'Active' && i.expiry);
           return { key: k, barcode: '0' + k, name: p[0], dept: p[1] + ' · ' + p[2], group: p[3], qty, registered: own.filter((i) => i.received === req.date).map((i) => i.expiry), onFile: own.filter((i) => i.received !== req.date).map((i) => i.expiry), skip: noDate.has(k) ? 'marked' : p[3] === 'Frozen' ? 'group' : '' };
         }) })) });
+        case 'setLocation': { const k = String(req.barcode).replace(/\D/g, '').replace(/^0+/, ''); if (req.location) itemLoc[k] = req.location; else delete itemLoc[k]; return wait({ ok: true }); }
+        case 'adminLocations': return wait(adminLocs());
+        case 'adminSaveLocations': {
+          const to = {}; req.removed.forEach((n) => { to[n] = ''; }); req.locations.forEach((l) => { if (l.was) to[l.was] = l.name.trim(); });
+          [itemLoc, deptLoc].forEach((m) => Object.keys(m).forEach((k) => { if (to[m[k]] !== undefined) m[k] = to[m[k]]; if (!m[k]) delete m[k]; }));
+          locs = req.locations.map((l) => l.name.trim()); return wait(adminLocs());
+        }
+        case 'adminSaveDeptLocations': Object.entries(req.changes).forEach(([k, v]) => { if (v) deptLoc[k] = v; else delete deptLoc[k]; }); return wait(Object.keys(req.changes).length);
         case 'noDate': { const k = String(req.barcode).replace(/^0+/, ''); if (req.on) noDate.add(k); else noDate.delete(k); return wait({ ok: true }); }
         case 'addItem': {
           const key = String(req.barcode).replace(/\D/g, '').replace(/^0+/, '');
