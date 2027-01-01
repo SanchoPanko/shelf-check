@@ -1,6 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '3.9'; // see CHANGELOG.md
-const MIN_SCRIPT = '3.9'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '4.0'; // see CHANGELOG.md
+const MIN_SCRIPT = '4.0'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 // Open the app with ?test=1 to use the test version of the script (config.js testApiUrl); everyone else uses apiUrl.
 const TEST = /[?&]test=1\b/.test(location.search) && !!CFG.testApiUrl;
@@ -37,6 +37,7 @@ const I = {
   dots: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
   admin: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>',
   search: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  truck: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 17V5H2v12h3M14 9h4l4 4v4h-3M9 17h6"/><circle cx="7" cy="17.5" r="2"/><circle cx="17" cy="17.5" r="2"/></svg>',
   box: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5V8Z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg>',
   clock: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>',
   logo: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><path d="m8 12 2.5 2.5L15 9"/></svg>'
@@ -58,7 +59,7 @@ async function apiCall(action, body, raw = false) {
   const req = { action, token: S.token, ...body };
   if (DEMO) { if (window.DEMO_OFFLINE) throw offlineError(); return window.DemoAPI.call(action, req); }
   let res, out;
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), action === 'received' ? 90000 : 30000);
   try {
     // text/plain keeps this a "simple" request, so Apps Script needs no CORS preflight.
     res = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req), redirect: 'follow', signal: ctl.signal });
@@ -118,6 +119,7 @@ function onFailed(e, err) {
   Object.keys(LISTS).forEach((k) => delete LISTS[k]);
   toast(`Not saved: ${e.meta.label || 'an item'}. ${err.message}`, true, 7000);
   if (e.action === 'addItem') loadScanData(true);
+  if (e.meta.recv) { delete RECV.days[e.meta.recv]; if (onView('received')) VIEWS.received(); }
 }
 function paintOutbox() {
   let el = document.getElementById('outbox');
@@ -345,6 +347,9 @@ VIEWS.home = async ({ refresh = false } = {}) => {
           <span class="ico">${I.snow}</span><span class="count">${h.expired}</span>
           <h2>Freeze / Dispose today</h2><p>Past their date${new Date().getDay() === 0 ? ' · meat to freeze' : ''}</p>
         </button>
+        <button class="side-card wide recv" data-go="received">
+          <span class="ico">${I.truck}</span>
+          <span class="txt"><b>Received deliveries</b><small>Get today's received items from the register and add their dates, vendor by vendor</small></span></button>
         ${h.nodate ? `<button class="tile nodate big" data-go="list" data-params='{"kind":"nodate"}' style="min-height:150px">
           <span class="ico">${I.cal}</span><span class="count">${h.nodate}</span>
           <h2>Dates to fix</h2><p>Items with a missing or unreadable expiration date</p></button>` : ''}
@@ -1068,6 +1073,81 @@ async function found(code) {
     resumeScanning();
   }
 }
+
+// ---------- received deliveries (from Material, only when asked) ----------
+const RECV = { date: '', days: {}, open: {} };   // days: date -> last answer, open: date|vendor -> unfolded
+VIEWS.received = ({ pull = false } = {}) => {
+  const today = addDays(0);
+  if (!RECV.date || RECV.shownOn !== today) { RECV.date = today; RECV.days = {}; RECV.shownOn = today; }
+  const date = RECV.date, data = RECV.days[date];
+  const todo = (v) => v.items.filter((i) => !i.skip && !i.registered.length);
+  const all = data ? data.vendors.flatMap((v) => v.items) : [];
+  const sub = !data ? 'Asking the register…' : !all.length ? 'Nothing received' : `${all.length} item${all.length === 1 ? '' : 's'} received · ${data.vendors.reduce((n, v) => n + todo(v).length, 0)} without a date`;
+  const y = window.scrollY;
+  const row = (it, vi, ii) => `<div class="recv-row ${it.registered.length ? 'done' : ''}">
+    <div class="recv-txt"><b>${esc(it.name)}</b><small>${esc([`Received ${it.qty}`, it.dept].filter(Boolean).join(' · '))}</small>
+      ${it.registered.length ? `<small class="ok">✓ ${it.registered.map((d) => esc(niceDate(d))).join(', ')}</small>` : ''}
+      ${it.onFile.length ? `<small>Already on file: ${it.onFile.map((d) => esc(niceDate(d))).join(', ')}</small>` : ''}
+      ${!it.key ? '<small class="warn">No barcode in Material. Use Register new date.</small>' : ''}</div>
+    ${!it.key ? '' : it.skip === 'group' ? '<span class="tag">Not tracked</span>' : it.skip ? `<button class="btn" data-skip="0" data-v="${vi}" data-i="${ii}">Undo</button>`
+      : `${it.registered.length ? '' : `<button class="btn" data-skip="1" data-v="${vi}" data-i="${ii}">No date needed</button>`}
+        <button class="btn ${it.registered.length ? '' : 'accent'}" data-add="1" data-v="${vi}" data-i="${ii}">${it.registered.length ? 'Another date' : 'Add date'}</button>`}</div>`;
+  const vendor = (v, vi) => {
+    const open = RECV.open[date + '|' + v.name], left = todo(v).length, rows = v.items.map((it, ii) => ({ it, ii }));
+    const main = rows.filter((r) => !r.it.skip), skipped = rows.filter((r) => r.it.skip), reg = v.items.filter((i) => i.registered.length && !i.skip).length;
+    return `<section class="panel recv-vendor"><button class="recv-head" data-vendor="${vi}" aria-expanded="${!!open}">
+      <span class="grow"><b>${esc(v.name)}</b><small>${v.items.length} item${v.items.length === 1 ? '' : 's'}${reg ? ` · ${reg} registered` : ''}</small></span>
+      <span class="recv-left ${left ? '' : 'zero'}">${left ? `${left} without a date` : '✓ Done'}</span><span class="recv-arrow">${I.back}</span></button>
+      ${open ? `<div>${main.map((r) => row(r.it, vi, r.ii)).join('')}
+        ${skipped.length ? `<div class="recv-sep">No date needed</div>${skipped.map((r) => row(r.it, vi, r.ii)).join('')}` : ''}</div>` : ''}</section>`;
+  };
+  render(`${topbar('Received deliveries', esc(sub), { right: `<button class="icon-btn" id="rpull" aria-label="Get again from the register">${I.refresh}</button>` })}
+    <div class="recv-days"><div class="seg">${[['Today', today], ['Yesterday', addDays(-1)]].map(([l, d]) => `<button type="button" data-day="${d}" class="${d === date ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <label class="recv-pick">Other day <input type="date" id="rday" value="${date}" max="${today}"></label></div>
+    <div class="recv-list">${!data ? '<div class="skeleton" style="height:76px"></div>'.repeat(4) : data.vendors.map(vendor).join('')
+      || `<div class="empty"><h3>Nothing received on ${esc(niceDate(date))}</h3><p>Items show up here once the delivery is received in Material.</p></div>`}</div>
+    ${all.length ? '<p class="hint">You can leave items without a date. "No date needed" is remembered for the next deliveries too.</p>' : ''}`);
+  if (data && !pull) window.scrollTo(0, RECV.keep ? y : 0);
+  RECV.keep = false;
+  const again = () => { RECV.keep = true; VIEWS.received(); };
+  const pick = (d) => { if (!d || d > today) return; RECV.date = d; VIEWS.received(); };
+  app.querySelectorAll('[data-day]').forEach((b) => b.onclick = () => pick(b.dataset.day));
+  document.getElementById('rday').onchange = (e) => pick(e.target.value);
+  document.getElementById('rpull').onclick = () => { delete RECV.days[date]; VIEWS.received(); };
+  app.querySelectorAll('[data-vendor]').forEach((b) => b.onclick = () => { const k = date + '|' + data.vendors[b.dataset.vendor].name; RECV.open[k] = !RECV.open[k]; again(); });
+  // The same item can be under two vendors: a change shows on both.
+  const same = (key, f) => data.vendors.forEach((v) => v.items.forEach((i) => { if (i.key === key) f(i); }));
+  app.querySelectorAll('[data-skip]').forEach((b) => b.onclick = () => {
+    const it = data.vendors[b.dataset.v].items[b.dataset.i], on = b.dataset.skip === '1';
+    same(it.key, (i) => { i.skip = on ? 'marked' : ''; });
+    queue('noDate', { barcode: it.barcode, name: it.name, on }, { label: it.name, recv: date });
+    toast(on ? 'No date needed: ' + it.name : 'Back on the list'); again();
+  });
+  app.querySelectorAll('[data-add]').forEach((b) => b.onclick = () => {
+    const it = data.vendors[b.dataset.v].items[b.dataset.i];
+    const sh = openSheet(`<h3>${esc(it.name)}</h3><div class="muted">Received ${it.qty} on ${esc(niceDate(date))}</div>
+      <div class="field"><label>Expiration date</label>${dateEntryHtml()}</div>
+      <div class="row"><button class="btn" id="rcancel">Cancel</button><button class="btn accent" id="rsave">Save date</button></div>`);
+    const getDate = wireDateEntry(sh, () => {});
+    sh.querySelector('#rcancel').onclick = closeSheet;
+    sh.querySelector('#rsave').onclick = () => {
+      const exp = getDate();
+      if (!exp) return toast('Enter the expiration date', true);
+      if (exp < addDays(-30) || exp > addDays(3650)) return toast('That date looks wrong. Check the year.', true);
+      const tmp = patchLocal(it.key, exp, [], '', it.name, it.group);
+      same(it.key, (i) => { if (!i.registered.includes(exp)) i.registered = [...i.registered, exp].sort(); i.onFile = i.onFile.filter((d) => d !== exp); });
+      queue('addItem', { barcode: it.barcode, expiry: exp, received: date, notes: '', name: it.name, group: it.group, counts: [] }, { label: it.name, key: it.key, tmp, recv: date });
+      closeSheet(); toast('Saved ✓ ' + it.name); again();
+    };
+  });
+  if (!data && RECV.loading !== date) {
+    RECV.loading = date;
+    // Saves still waiting go first, so the answer already has them.
+    flush().then(() => api('received', { date })).then((r) => { RECV.days[date] = r; })
+      .catch((e) => { if (!e.auth && onView('received') && RECV.date === date) { const l = app.querySelector('.recv-list'); if (l) l.innerHTML = `<div class="empty"><h3>Couldn't get the deliveries</h3><p>${esc(e.message)}</p><button class="btn accent" id="rretry">Try again</button></div>`; document.getElementById('rretry')?.addEventListener('click', () => VIEWS.received()); } })
+      .finally(() => { if (RECV.loading === date) RECV.loading = ''; if (RECV.days[date] && RECV.date === date && onView('received')) VIEWS.received(); });
+  }
+};
 
 // ---------- item history (past dates, also sold out / disposed ones) ----------
 const HIST = { q: '', rows: null };

@@ -45,6 +45,9 @@
     { id: 'n2', text: 'Re-face the cheese section after discounting.', from: 'Getulio', created: todayIso() }
   ];
   let checked = new Set();
+  const noDate = new Set(['39000045049']);
+  const deliveries = { 'Commissary Chill CASES': [['70470003016', 6], ['894700010267', 12]], 'Commissary Chill SINGLES': [['46100400272', 3], ['34500151191', 4]],
+    'Commissary Dry CASES': [['16000374201', 12], ['39000045049', 24], ['28400090858', 10]], 'Commissary Dry SINGLES': [['30000650707', 2], ['41196910759', 5]], 'Commissary Frozen SINGLES': [['13800100184', 4]] };
 
   function enrich(it) {
     const p = products[it.key] || [it.name || 'Unknown item', '', '', 'Dry', 0, 0];
@@ -100,7 +103,7 @@
     async call(action, req) {
       const user = { name: 'Demo User', role: 'Manager' };
       switch (action) {
-        case 'info': return wait({ store: 'Demo Store', version: '3.8' });
+        case 'info': return wait({ store: 'Demo Store', version: '4.0' });
         case 'login':
           if (String(req.pin) !== '1234') { await wait(); throw new Error('PIN not recognized (demo PIN is 1234)'); }
           return wait({ token: 'demo', user, autoLock: 5, home: home(user) });
@@ -141,11 +144,16 @@
             batches: active().filter((i) => i.key === key)
           });
         }
+        case 'received': return wait({ date: req.date, at: new Date().toISOString(), vendors: diff(req.date) < -1 ? [] : Object.entries(deliveries).map(([name, l]) => ({ name, items: l.map(([k, qty]) => {
+          const p = products[k], own = items.filter((i) => i.key === k && i.status === 'Active' && i.expiry);
+          return { key: k, barcode: '0' + k, name: p[0], dept: p[1] + ' · ' + p[2], group: p[3], qty, registered: own.filter((i) => i.received === req.date).map((i) => i.expiry), onFile: own.filter((i) => i.received !== req.date).map((i) => i.expiry), skip: noDate.has(k) ? 'marked' : p[3] === 'Frozen' ? 'group' : '' };
+        }) })) });
+        case 'noDate': { const k = String(req.barcode).replace(/^0+/, ''); if (req.on) noDate.add(k); else noDate.delete(k); return wait({ ok: true }); }
         case 'addItem': {
           const key = String(req.barcode).replace(/\D/g, '').replace(/^0+/, '');
           if (!products[key] && !req.name) throw new Error('This barcode is not in Products. Type the item name.');
           if (!products[key]) products[key] = [req.name, '', '', req.group || 'Dry', 0, 0];
-          const it = { id: 'D' + n++, key, barcode: req.barcode, expiry: req.expiry, qty: Number(req.qty) || null, discount: 0, status: 'Active', notes: req.notes || '', counted: true, received: addDays(0) };
+          const it = { id: 'D' + n++, key, barcode: req.barcode, expiry: req.expiry, qty: Number(req.qty) || null, discount: 0, status: 'Active', notes: req.notes || '', counted: true, received: req.received || addDays(0) };
           let replaced = 0;
           items.forEach((x) => { if (x.status === 'Active' && x.key === key && x.expiry === req.expiry) { x.status = 'Sold'; replaced++; } });
           items.push(it); checked.add(it.id); applyCounts(req.counts);

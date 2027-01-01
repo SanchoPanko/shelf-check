@@ -444,3 +444,31 @@ body.test-mode::after { content: 'TEST'; position: fixed; top: 6px; left: 50%; t
 /* Print label button on item cards */
 .print-btn { margin-left: auto; height: 38px; padding: 0 12px; border-radius: 12px; background: var(--bg); color: var(--ink); font-weight: 650; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
 .print-btn:active { transform: scale(.96); }
+
+/* Received deliveries */
+.side-card.recv { grid-column: 1 / -1; margin: 0; }
+.side-card.recv .ico { background: #dcfce7; color: #15803d; }
+.side-card.recv .txt b { font-size: 17px; }
+.recv-days { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.recv-days .seg { margin: 0; }
+.recv-pick { color: var(--ink-2); font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.recv-pick input { height: 44px; border: 1px solid var(--line); border-radius: 12px; padding: 0 12px; background: var(--card); font: inherit; color: var(--ink); }
+.recv-list { display: flex; flex-direction: column; gap: 12px; }
+.recv-vendor { padding: 0; overflow: hidden; }
+.recv-head { width: 100%; display: flex; align-items: center; gap: 14px; text-align: left; padding: 18px 20px; }
+.recv-head .grow { flex: 1; min-width: 0; }
+.recv-head b { display: block; font-size: 17px; }
+.recv-head small { display: block; color: var(--ink-2); font-size: 13px; margin-top: 2px; }
+.recv-left { flex: none; font-size: 13px; font-weight: 700; padding: 5px 11px; border-radius: 99px; background: #fef3c7; color: #b45309; }
+.recv-left.zero { background: #dcfce7; color: #15803d; }
+.recv-arrow { flex: none; display: flex; color: var(--ink-2); transform: rotate(-90deg); transition: transform .15s; }
+.recv-head[aria-expanded="true"] .recv-arrow { transform: rotate(90deg); }
+.recv-row { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--line); }
+.recv-txt { flex: 1; min-width: 0; }
+.recv-txt b { display: block; font-size: 15px; line-height: 1.3; }
+.recv-txt small { display: block; color: var(--ink-2); font-size: 13px; margin-top: 2px; }
+.recv-txt small.ok { color: #15803d; font-weight: 700; }
+.recv-txt small.warn { color: #b45309; }
+.recv-row .btn { flex: none; }
+.recv-sep { padding: 14px 20px 8px; border-top: 1px solid var(--line); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2); }
+@media (max-width: 560px) { .recv-row { flex-wrap: wrap; } .recv-txt { flex-basis: 100%; } }
