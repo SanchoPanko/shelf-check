@@ -25,9 +25,13 @@
   const tiers = {
     'Chilled': { steps: [[10, 5], [20, 3], [40, 1], [50, 0]], fd: -1 },
     'Chilled (freezable)': { steps: [[10, 5], [20, 3]], fd: 1 },
+    Meat: { steps: [], fd: 0 },
     Dry: { steps: [[10, 30], [20, 14], [40, 7], [50, 2]], fd: -1 }
   };
   let n = 1;
+  const depts = [['Chilled', 'Cheese', 'Chilled (freezable)', 41], ['Chilled', 'Milk & Cream', 'Chilled', 18], ['Chilled', 'Yogurt & Cultured Milk', 'Chilled', 25],
+    ['Groceries', 'Pickles & Olives', 'Dry', 12], ['Meat & Poultry', 'Beef', 'Meat', 9], ['Meat & Poultry', 'Chicken', 'Meat', 7], ['Frozen', 'Frozen Pizza', 'Frozen', 14]]
+    .map(([c, s, g, k]) => ({ key: c + '|' + s, category: c, sub: s, group: g, count: k }));
   const mk = (bc, days, qty, disc = 0) => ({ id: 'D' + n++, key: bc, barcode: '0' + bc, expiry: days === null ? null : addDays(days), qty, discount: disc, status: 'Active', notes: '' });
   let items = [
     mk('34500151191', 4, 3), mk('894700010267', 2, 6), mk('46100400272', 1, 2), mk('70470003016', 0, 2),
@@ -96,7 +100,7 @@
     async call(action, req) {
       const user = { name: 'Demo User', role: 'Manager' };
       switch (action) {
-        case 'info': return wait({ store: 'Demo Store', version: '3.4.1' });
+        case 'info': return wait({ store: 'Demo Store', version: '3.8' });
         case 'login':
           if (String(req.pin) !== '1234') { await wait(); throw new Error('PIN not recognized (demo PIN is 1234)'); }
           return wait({ token: 'demo', user, autoLock: 5, home: home(user) });
@@ -192,6 +196,8 @@
           return wait(tierOut());
         case 'adminSettings': return wait(settings);
         case 'adminFreezable': return wait(fz);
+        case 'adminDepartments': return wait({ groups: ['Chilled', 'Chilled (freezable)', 'Meat', 'Dry', 'Frozen'], depts: depts });
+        case 'adminSaveDepartments': { let c = 0; depts.forEach((d) => { if (req.changes[d.key]) { d.group = req.changes[d.key]; c++; } }); return wait(c); }
         case 'adminSaveFreezable':
           fz.newSubs.forEach((x) => { x.on = req.newSubs.includes(x.category + '|' + x.sub); });
           fz.oldSubs.forEach((x) => { x.on = req.oldSubs.includes(x.name); });

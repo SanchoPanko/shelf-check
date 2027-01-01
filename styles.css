@@ -430,6 +430,17 @@ html, body, button, a, input, label, textarea { touch-action: manipulation; }
 .sync-line { white-space: nowrap; }
 .sync-line.bad { color: #c2410c; font-weight: 600; }
 
+/* v3.5 test-version marker */
+body.test-mode::after { content: 'TEST'; position: fixed; top: 6px; left: 50%; transform: translateX(-50%); background: #c2410c; color: #fff; font-size: 11px; font-weight: 800; letter-spacing: .1em; padding: 2px 10px; border-radius: 999px; z-index: 9999; pointer-events: none; }
+
+/* v3.7 Admin: rules per department */
+.dept-cat { margin-top: 16px; }
+.dept-cat-name { font-size: 13px; font-weight: 650; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px; }
+.dept-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.dept-name { font-weight: 600; }
+.dept-name small { color: var(--ink-2); font-weight: 500; margin-left: 4px; }
+.dept-row select { height: 42px; border: 1px solid var(--line); border-radius: 12px; padding: 0 12px; background: var(--card); font: inherit; min-width: 210px; }
+
 /* Print label button on item cards */
 .print-btn { margin-left: auto; height: 38px; padding: 0 12px; border-radius: 12px; background: var(--bg); color: var(--ink); font-weight: 650; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
 .print-btn:active { transform: scale(.96); }

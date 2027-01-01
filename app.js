@@ -1,8 +1,12 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '3.3.1'; // see CHANGELOG.md
-const MIN_SCRIPT = '3.4.1'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '3.8'; // see CHANGELOG.md
+const MIN_SCRIPT = '3.8'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
-const DEMO = !CFG.apiUrl;
+// Open the app with ?test=1 to use the test version of the script (config.js testApiUrl); everyone else uses apiUrl.
+const TEST = /[?&]test=1\b/.test(location.search) && !!CFG.testApiUrl;
+const API_URL = TEST ? CFG.testApiUrl : CFG.apiUrl;
+const DEMO = !API_URL;
+if (TEST) document.body.classList.add('test-mode');
 const TIERS = [10, 20, 40, 50];
 const app = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet-root');
@@ -57,7 +61,7 @@ async function apiCall(action, body, raw = false) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
   try {
     // text/plain keeps this a "simple" request, so Apps Script needs no CORS preflight.
-    res = await fetch(CFG.apiUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req), redirect: 'follow', signal: ctl.signal });
+    res = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req), redirect: 'follow', signal: ctl.signal });
     out = await res.json().catch(() => null);
   } catch (e) { throw offlineError(); } finally { clearTimeout(timer); }
   if (!out) throw offlineError();
@@ -268,7 +272,7 @@ VIEWS.login = ({ msg = '' } = {}) => {
     const el = document.getElementById('version');
     if (!el) return;
     const sv = S.scriptVersion;
-    el.textContent = `App v${APP_VERSION}` + (sv ? ` · Script v${sv}` : '');
+    el.textContent = `App v${APP_VERSION}` + (sv ? ` · Script v${sv}` : '') + (TEST ? ' · TEST VERSION' : '');
     el.classList.toggle('warn', !!sv && !DEMO && verLess(sv, MIN_SCRIPT));
     if (el.classList.contains('warn')) el.textContent += ' · versions don’t match, update the other one';
   };
@@ -339,7 +343,7 @@ VIEWS.home = async ({ refresh = false } = {}) => {
         </button>
         <button class="tile fd" data-go="list" data-params='{"kind":"expired"}'>
           <span class="ico">${I.snow}</span><span class="count">${h.expired}</span>
-          <h2>Freeze / Dispose today</h2><p>Past their date</p>
+          <h2>Freeze / Dispose today</h2><p>Past their date${new Date().getDay() === 0 ? ' · meat to freeze' : ''}</p>
         </button>
         ${h.nodate ? `<button class="tile nodate big" data-go="list" data-params='{"kind":"nodate"}' style="min-height:150px">
           <span class="ico">${I.cal}</span><span class="count">${h.nodate}</span>
@@ -403,7 +407,7 @@ VIEWS.discount = async () => {
       <span class="ico">${I.tag}</span>
       <span class="txt"><b>Items currently on discount</b><small>Check they're still on the shelf and update how many are left. Oldest check first.</small></span>
       <span class="count">${h.onDiscount ?? ''}</span></button>
-    <p class="hint">Chilled, freezable chilled and dry items each have their own timing. Managers can change it under Admin → Discount rules.</p>`);
+    <p class="hint">Each department follows its own rules (chilled, freezable, meat or dry). Managers can change them under Admin → Discount rules.</p>`);
 };
 
 VIEWS.list = async ({ kind, tier }) => {
@@ -832,8 +836,9 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ---------- scanner data kept on the iPad, so each scan shows up right away ----------
-const GCODE = { C: 'Chilled', F: 'Chilled (freezable)', D: 'Dry', Z: 'Frozen' };
-const GTOCODE = { Chilled: 'C', 'Chilled (freezable)': 'F', Dry: 'D', Frozen: 'Z' };
+const GCODE = { C: 'Chilled', F: 'Chilled (freezable)', D: 'Dry', Z: 'Frozen', M: 'Meat' };
+const GTOCODE = { Chilled: 'C', 'Chilled (freezable)': 'F', Dry: 'D', Frozen: 'Z', Meat: 'M' };
+const gname = (c) => GCODE[c] || c;
 const normKey = (c) => String(c || '').replace(/\D/g, '').replace(/^0+/, '');
 let scanLoad = null;
 const SCAN_KEY = 'shelfcheck-products';
@@ -850,8 +855,8 @@ function loadScanData(force) {
 function localLookup(code) {
   const d = S.scan; if (!d) return null;
   const key = normKey(code), p = d.p[key], u = d.u[key];
-  const product = p ? { name: p[0], category: p[1], subcategory: p[2], group: GCODE[p[3]], price: p[4] }
-    : u ? { name: u[0], category: '', subcategory: '', group: GCODE[u[1]], price: 0, remembered: true } : null;
+  const product = p ? { name: p[0], category: p[1], subcategory: p[2], group: gname(p[3]), price: p[4] }
+    : u ? { name: u[0], category: '', subcategory: '', group: gname(u[1]), price: 0, remembered: true } : null;
   return { product, batches: (d.b[key] || []).map(([id, expiry, qty, received]) => ({ id, expiry, qty, received })) };
 }
 /** Updates the local copy straight away, so scanning the same item again shows the new date. */
@@ -865,7 +870,7 @@ function patchLocal(key, exp, counts, qty, name, group) {
   const tmp = 'tmp' + Date.now();
   list.push([tmp, exp, Number(qty) || null, addDays(0)]);
   d.b[key] = list;
-  if (!d.p[key] && name) d.u[key] = [name, GTOCODE[group] || 'D'];
+  if (!d.p[key] && name) d.u[key] = [name, GTOCODE[group] || group || 'D'];
   storeScan();
   return tmp;
 }
@@ -1013,7 +1018,7 @@ async function found(code) {
     document.getElementById('skip').onclick = reset;
     return;
   }
-  const groups = [['Chilled', 'Chilled'], ['Chilled (freezable)', 'Chilled, can freeze'], ['Dry', 'Dry']];
+  const groups = [['Chilled', 'Chilled'], ['Chilled (freezable)', 'Chilled, can freeze'], ['Meat', 'Meat'], ['Dry', 'Dry']];
   box.innerHTML = `
     <div class="muted">Barcode ${esc(code)}</div>
     ${known ? `<h3>${esc(p.name)}</h3><div class="muted">${esc([p.category, p.subcategory].filter(Boolean).join(' · '))}${p.group ? ' · ' + esc(p.group) : ''}${p.price ? ' · ' + money(p.price) : ''}</div>`
@@ -1116,7 +1121,7 @@ VIEWS.search = ({ q = '' } = {}) => {
       (items !== null && !hits.length ? `<div class="empty" style="grid-column:1/-1"><h3>Not being tracked</h3><p>No item with that name or barcode has a date on file.</p></div>` : '') +
       (showAll ? `<div class="search-sep">From the product list (not tracked, may be old items)</div>` +
         (prods.length ? prods.map(([k, p], i) => `<article class="item prod-hit" style="animation-delay:${Math.min(i, 12) * 30}ms">
-          <div class="item-name">${esc(p[0])}</div><div class="item-meta">${esc([p[1], p[2]].filter(Boolean).join(' · ') || GCODE[p[3]])} · Not tracked</div>
+          <div class="item-name">${esc(p[0])}</div><div class="item-meta">${esc([p[1], p[2]].filter(Boolean).join(' · ') || gname(p[3]))} · Not tracked</div>
           <div class="actions"><button class="btn" data-reg="${esc(k)}">It's in the store · add a date</button></div></article>`).join('')
           : `<div class="empty" style="grid-column:1/-1"><p>Nothing in the product list either.</p></div>`)
         : (items !== null ? `<button class="search-more" id="showall">Can't find it? Look in the full product list</button>` : ''));
@@ -1237,23 +1242,33 @@ const ADMIN = {
   },
 
   async rules() {
-    const [tiers, fz] = await Promise.all([api('adminTiers'), api('adminFreezable')]);
+    const [tiers, fz, dp] = await Promise.all([api('adminTiers'), api('adminFreezable'), api('adminDepartments').catch(() => null)]);
     const groups = Object.keys(tiers);
-    const isFz = (g) => /freezable/i.test(g);
+    const isFz = (g) => /freezable|meat/i.test(g);
+    const isMeat = (g) => /^meat$/i.test(g);
+    const GLABEL = { Chilled: 'Chilled', 'Chilled (freezable)': 'Chilled, can freeze', Meat: 'Meat (freeze Sundays)', Dry: 'Dry', Frozen: 'Not tracked (frozen)' };
+    const glabel = (g) => GLABEL[g] || g;
+    const cats = [];
+    (dp?.depts || []).forEach((d) => { let c = cats.find((x) => x.name === d.category); if (!c) cats.push(c = { name: d.category, list: [] }); c.list.push(d); });
     body().innerHTML = `<p class="hint" style="margin:0 4px 16px">Each discount starts when an item has this many days left before its expiration date. 0 is the expiration day, −1 the day after. Frozen items are not tracked.</p>
       <div class="rules">${groups.map((g, gi) => `<div class="panel"><h3>${esc(g)}</h3>
-        <div class="muted" style="margin-bottom:6px">${isFz(g) ? 'Cheese, butter and other chilled items you can freeze. Never more than 20% off, then freeze.' : /chill/i.test(g) ? 'Chilled items that can’t be frozen.' : 'Shelf-stable items.'}</div>
+        <div class="muted" style="margin-bottom:6px">${isMeat(g) ? 'Never discounted. Every Sunday, meat that expires before the next Sunday goes on the Freeze list. Any other day, meat goes on it at:' : isFz(g) ? 'Cheese, butter and other chilled items you can freeze. Never more than 20% off, then freeze.' : /chill/i.test(g) ? 'Chilled items that can’t be frozen.' : 'Shelf-stable items.'}</div>
         ${tiers[g].steps.slice().sort((a, b) => a.pct - b.pct).map((st, i) => `<div class="rule t${st.pct}"><span class="rule-pct">${st.pct}%</span>
           <span class="rule-txt">at</span>${stepper(`r${gi}_${i}`, st.days)}<span class="rule-txt">days left</span>
           <input type="hidden" id="p${gi}_${i}" value="${st.pct}"></div>`).join('')}
         <div class="rule tfd"><span class="rule-pct" style="font-size:15px">${isFz(g) ? 'Freeze' : 'Dispose'}</span><span class="rule-txt">at</span>${stepper(`fd${gi}`, tiers[g].fd)}<span class="rule-txt">days left</span></div>
       </div>`).join('')}</div>
       <div style="margin-top:18px"><button class="btn accent wide" id="saverules">Save discount rules</button></div>
-      <div class="panel" style="margin-top:22px"><h3>Which chilled items can be frozen?</h3>
-        <div class="muted">Tap to switch. Highlighted items follow the <b>Chilled (freezable)</b> rules.</div>
-        ${fz.newSubs.length ? `<div class="field"><label>New categories</label><div class="quick" id="fz-new">${fz.newSubs.map((x) => `<button type="button" class="${x.on ? 'on' : ''}" data-k="${esc(x.category + '|' + x.sub)}">${esc(x.sub)}</button>`).join('')}</div></div>` : ''}
-        ${fz.oldSubs.length ? `<div class="field"><label>Current product groups (until products get their new category)</label><div class="quick" id="fz-old">${fz.oldSubs.map((x) => `<button type="button" class="${x.on ? 'on' : ''}" data-k="${esc(x.name)}">${esc(x.name)} · ${x.count}</button>`).join('')}</div></div>` : ''}
-        <div style="margin-top:18px"><button class="btn accent wide" id="savefz">Save freezable items</button></div></div>`;
+      ${dp ? `<div class="panel" style="margin-top:22px"><h3>Which rules does each department follow?</h3>
+        <div class="muted">Departments come from Material. The number is how many products are in it.</div>
+        ${cats.map((c) => `<div class="dept-cat"><div class="dept-cat-name">${esc(c.name)}</div>
+          ${c.list.map((d) => `<div class="dept-row"><span class="dept-name">${esc(d.sub || c.name)} <small>${d.count}</small></span>
+            <select data-dept="${esc(d.key)}" data-was="${esc(d.group)}">${dp.groups.concat(dp.groups.includes(d.group) ? [] : [d.group]).map((g) => `<option value="${esc(g)}" ${g === d.group ? 'selected' : ''}>${esc(glabel(g))}</option>`).join('')}</select></div>`).join('')}</div>`).join('')}
+        <div style="margin-top:18px"><button class="btn accent wide" id="savedepts">Save departments</button></div></div>` : ''}
+      ${fz.oldSubs.length ? `<div class="panel" style="margin-top:22px"><h3>Old products not in Material yet: which can be frozen?</h3>
+        <div class="muted">Tap to switch. Highlighted ones follow the <b>Chilled (freezable)</b> rules.</div>
+        <div class="field"><div class="quick" id="fz-old">${fz.oldSubs.map((x) => `<button type="button" class="${x.on ? 'on' : ''}" data-k="${esc(x.name)}">${esc(x.name)} · ${x.count}</button>`).join('')}</div></div>
+        <div style="margin-top:18px"><button class="btn accent wide" id="savefz">Save freezable items</button></div></div>` : ''}`;
     body().querySelectorAll('.rule .stepper input').forEach((inp) => { inp.removeAttribute('min'); inp.dataset.neg = '1'; });
     wireSteppers(body());
     body().querySelectorAll('#fz-new button, #fz-old button').forEach((b) => b.onclick = () => b.classList.toggle('on'));
@@ -1268,10 +1283,26 @@ const ADMIN = {
       try { await api('adminSaveTiers', { tiers: out }); toast('Discount rules saved'); S.home = null; Object.keys(LISTS).forEach((k) => delete LISTS[k]); } catch (er) { toast(er.message, true); }
       e.target.disabled = false;
     };
-    document.getElementById('savefz').onclick = async (e) => {
+    const savefz = document.getElementById('savefz');
+    if (savefz) savefz.onclick = async (e) => {
       const pick = (sel) => [...body().querySelectorAll(sel + ' button.on')].map((b) => b.dataset.k);
+      // Departments are set in the list above; only the old products are sent here.
+      const newSubs = (fz.newSubs || []).filter((x) => x.on).map((x) => x.category + '|' + x.sub);
       e.target.disabled = true;
-      try { await api('adminSaveFreezable', { newSubs: pick('#fz-new'), oldSubs: pick('#fz-old') }); toast('Freezable items saved'); S.home = null; Object.keys(LISTS).forEach((k) => delete LISTS[k]); } catch (er) { toast(er.message, true); }
+      try { await api('adminSaveFreezable', { newSubs, oldSubs: pick('#fz-old') }); toast('Freezable items saved'); S.home = null; Object.keys(LISTS).forEach((k) => delete LISTS[k]); } catch (er) { toast(er.message, true); }
+      e.target.disabled = false;
+    };
+    const savedepts = document.getElementById('savedepts');
+    if (savedepts) savedepts.onclick = async (e) => {
+      const changes = {};
+      body().querySelectorAll('select[data-dept]').forEach((s) => { if (s.value !== s.dataset.was) changes[s.dataset.dept] = s.value; });
+      if (!Object.keys(changes).length) return toast('Nothing changed');
+      e.target.disabled = true;
+      try {
+        const n = await api('adminSaveDepartments', { changes });
+        body().querySelectorAll('select[data-dept]').forEach((s) => { s.dataset.was = s.value; });
+        toast(n === 1 ? '1 department saved' : n + ' departments saved'); S.home = null; if (S.scan) S.scan.at = 0; Object.keys(LISTS).forEach((k) => delete LISTS[k]);
+      } catch (er) { toast(er.message, true); }
       e.target.disabled = false;
     };
   },
