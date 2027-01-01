@@ -1,6 +1,6 @@
 // Shelf Check — front end. Talks to the Apps Script back end (or the demo back end).
-const APP_VERSION = '3.8'; // see CHANGELOG.md
-const MIN_SCRIPT = '3.8'; // oldest Code.gs this app works with (app-only releases keep the script as is)
+const APP_VERSION = '3.9'; // see CHANGELOG.md
+const MIN_SCRIPT = '3.9'; // oldest Code.gs this app works with (app-only releases keep the script as is)
 const CFG = window.APP_CONFIG || {};
 // Open the app with ?test=1 to use the test version of the script (config.js testApiUrl); everyone else uses apiUrl.
 const TEST = /[?&]test=1\b/.test(location.search) && !!CFG.testApiUrl;
@@ -839,7 +839,18 @@ document.addEventListener('visibilitychange', () => {
 const GCODE = { C: 'Chilled', F: 'Chilled (freezable)', D: 'Dry', Z: 'Frozen', M: 'Meat' };
 const GTOCODE = { Chilled: 'C', 'Chilled (freezable)': 'F', Dry: 'D', Frozen: 'Z', Meat: 'M' };
 const gname = (c) => GCODE[c] || c;
-const normKey = (c) => String(c || '').replace(/\D/g, '').replace(/^0+/, '');
+// Barcode key: digits only, UPC-E written out as its UPC-A, leading zeros dropped (same rule as normKey_ in Code.gs).
+function upcEtoA(d) {
+  if (d.length === 7) d = '0' + d;
+  if (d.length !== 8 || (d[0] !== '0' && d[0] !== '1')) return '';
+  const x = d.slice(1, 7), l = x[5];
+  const body = l <= '2' ? x.slice(0, 2) + l + '0000' + x.slice(2, 5) : l === '3' ? x.slice(0, 3) + '00000' + x.slice(3, 5)
+    : l === '4' ? x.slice(0, 4) + '00000' + x[4] : x.slice(0, 5) + '0000' + l;
+  const a = d[0] + body; let sum = 0;
+  for (let i = 0; i < 11; i++) sum += Number(a[i]) * (i % 2 === 0 ? 3 : 1);
+  return (10 - sum % 10) % 10 === Number(d[7]) ? a + d[7] : '';
+}
+const normKey = (c) => { const d = String(c || '').replace(/\D/g, ''); return (upcEtoA(d) || d).replace(/^0+/, ''); };
 let scanLoad = null;
 const SCAN_KEY = 'shelfcheck-products';
 function storeScan() { try { localStorage.setItem(SCAN_KEY, JSON.stringify(S.scan)); } catch (e) {} }
@@ -1107,7 +1118,7 @@ VIEWS.search = ({ q = '' } = {}) => {
     stack[stack.length - 1].params = { q: raw };
     if (raw !== lastQ) { showAll = false; lastQ = raw; }
     if (raw.length < 2) { res.innerHTML = `<div class="empty" style="grid-column:1/-1"><h3>Find any item</h3><p>Type at least 2 letters of the name, or part of the barcode.</p></div>`; return; }
-    const match = (name, key) => isCode ? normKey(key).includes(normKey(digits) || digits) : words.every((w) => String(name).toLowerCase().includes(w));
+    const match = (name, key) => isCode ? (normKey(key).includes(normKey(digits) || digits) || normKey(key).includes(digits.replace(/^0+/, ''))) : words.every((w) => String(name).toLowerCase().includes(w));
     const hits = (items || []).filter((it) => match(it.name, it.key || it.barcode)).slice(0, 40);
     const onFile = new Set((items || []).map((it) => it.key));
     // The full product list has old and discontinued items, so it is only searched when asked.
